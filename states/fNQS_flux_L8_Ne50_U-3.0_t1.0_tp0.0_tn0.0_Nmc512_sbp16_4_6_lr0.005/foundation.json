@@ -1,0 +1,194 @@
+{
+  "note": "One foundation run: a single wavefunction trained on every system listed below at once. checkpoints/ is that one network, energy.npy is the batch-wide curve it was optimized on, and each system's own curve is its energy_file here.",
+  "mode": "flux",
+  "grid": "axes",
+  "L": 8,
+  "Ne": 50,
+  "n_systems": 7,
+  "N_mc_per_system": 512,
+  "N_mc": 3584,
+  "N_mc_measure": 8192,
+  "measure_layout": "batch",
+  "measure_nsweeps": 10,
+  "n_burn_measure": 0,
+  "excluded_training": [],
+  "excluded_training_tags": [],
+  "diagonal_repeats": 1,
+  "diagonal_groups": [
+    "density"
+  ],
+  "terms": [
+    "U",
+    "t"
+  ],
+  "paircond_repeats": 1,
+  "pair_cheap": false,
+  "bare_U": -3.0,
+  "bare_t": 1.0,
+  "coupling_names": [
+    "cos px",
+    "sin px",
+    "cos py",
+    "sin py",
+    "cos psx",
+    "sin psx",
+    "cos psy",
+    "sin psy"
+  ],
+  "checkpoint": "checkpoints",
+  "energy_total": "energy.npy",
+  "kind": "twist",
+  "conditioning": "flux",
+  "complex_pairing": false,
+  "flux_max": 0.05,
+  "n_twist": 3,
+  "warm_start": "states/fNQS_U_L8_Ne50_t1.0_Nmc624_sbp16_4_6_lr0.005",
+  "warm_start_at": "U=-3.0",
+  "system": {
+    "U": -3.0,
+    "t": 1.0,
+    "tprime": 0.0,
+    "tn": 0.0,
+    "V": 0.0,
+    "Vd": 0.0,
+    "U_bare": -3.0,
+    "t_bare": 1.0
+  },
+  "system_label": "baseline: t'=t_n=V=V^d=0",
+  "system_tag": "U-3.0_t1.0_tp0.0_tn0.0",
+  "systems": [
+    {
+      "index": 0,
+      "stem": "L8_Ne50_U-3.0_t1.0_tp0.0_tn0.0_thx0_thy0_Nmc8192_sbp16_4_6_lr0.005",
+      "energy_file": "energy_thx0_thy0.npy",
+      "label": "theta = (0, 0) pi  [PBC]",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0_thx0_thy0",
+      "theta_x": 0.0,
+      "theta_y": 0.0,
+      "couplings": [
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "index": 1,
+      "stem": "L8_Ne50_U-3.0_t1.0_tp0.0_tn0.0_thx-0.05_thy0_Nmc8192_sbp16_4_6_lr0.005",
+      "energy_file": "energy_thx-0.05_thy0.npy",
+      "label": "theta = (-0.05, 0) pi",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0_thx-0.05_thy0",
+      "theta_x": -0.05,
+      "theta_y": 0.0,
+      "couplings": [
+        0.9998072404820648,
+        -0.0196336924606283,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "index": 2,
+      "stem": "L8_Ne50_U-3.0_t1.0_tp0.0_tn0.0_thx-0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005",
+      "energy_file": "energy_thx-0.0333333_thy0.npy",
+      "label": "theta = (-0.0333333, 0) pi",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0_thx-0.0333333_thy0",
+      "theta_x": -0.033333333333,
+      "theta_y": 0.0,
+      "couplings": [
+        0.9999143275740088,
+        -0.013089595571213551,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "index": 3,
+      "stem": "L8_Ne50_U-3.0_t1.0_tp0.0_tn0.0_thx-0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005",
+      "energy_file": "energy_thx-0.0166667_thy0.npy",
+      "label": "theta = (-0.0166667, 0) pi",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0_thx-0.0166667_thy0",
+      "theta_x": -0.016666666667,
+      "theta_y": 0.0,
+      "couplings": [
+        0.9999785816641283,
+        -0.006544937967482755,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "index": 4,
+      "stem": "L8_Ne50_U-3.0_t1.0_tp0.0_tn0.0_thx0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005",
+      "energy_file": "energy_thx0.0166667_thy0.npy",
+      "label": "theta = (0.0166667, 0) pi",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0_thx0.0166667_thy0",
+      "theta_x": 0.016666666667,
+      "theta_y": 0.0,
+      "couplings": [
+        0.9999785816641283,
+        0.006544937967482755,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "index": 5,
+      "stem": "L8_Ne50_U-3.0_t1.0_tp0.0_tn0.0_thx0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005",
+      "energy_file": "energy_thx0.0333333_thy0.npy",
+      "label": "theta = (0.0333333, 0) pi",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0_thx0.0333333_thy0",
+      "theta_x": 0.033333333333,
+      "theta_y": 0.0,
+      "couplings": [
+        0.9999143275740088,
+        0.013089595571213551,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "index": 6,
+      "stem": "L8_Ne50_U-3.0_t1.0_tp0.0_tn0.0_thx0.05_thy0_Nmc8192_sbp16_4_6_lr0.005",
+      "energy_file": "energy_thx0.05_thy0.npy",
+      "label": "theta = (0.05, 0) pi",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0_thx0.05_thy0",
+      "theta_x": 0.05,
+      "theta_y": 0.0,
+      "couplings": [
+        0.9998072404820648,
+        0.0196336924606283,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    }
+  ]
+}

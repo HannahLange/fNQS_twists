@@ -1,10 +1,7 @@
-states/
-results/
-figures/
-fNQS_twist_tests/
+fNQS_twist_tests/*
+!fNQS_twist_tests/notes/
 __pycache__/
-*.pdf
-*.png
 results_backup_*/
 job*
 .nfs*
+log_output/
