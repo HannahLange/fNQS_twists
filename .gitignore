@@ -6,4 +6,5 @@ __pycache__/
 *.pdf
 *.png
 results_backup_*/
+job*
 .nfs*
