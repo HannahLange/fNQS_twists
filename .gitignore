@@ -5,3 +5,5 @@ fNQS_twist_tests/
 __pycache__/
 *.pdf
 *.png
+results_backup_*/
+.nfs*
