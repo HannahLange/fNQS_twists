@@ -1,0 +1,326 @@
+{
+  "note": "One foundation run: a single wavefunction trained on every system listed below at once. checkpoints/ is that one network, energy.npy is the batch-wide curve it was optimized on, and each system's own curve is its energy_file here.",
+  "mode": "U",
+  "grid": "zip",
+  "L": 12,
+  "Ne": 114,
+  "n_systems": 13,
+  "N_mc_per_system": 640,
+  "N_mc": 8320,
+  "N_mc_measure": 8320,
+  "excluded_training": [
+    0
+  ],
+  "excluded_training_tags": [
+    "U0.0_t1.0_tp0.0_tn0.0"
+  ],
+  "diagonal_repeats": 5,
+  "diagonal_groups": [
+    "density"
+  ],
+  "terms": [
+    "U",
+    "t"
+  ],
+  "paircond_repeats": 1,
+  "pair_cheap": false,
+  "bare_U": 8.0,
+  "bare_t": 1.0,
+  "coupling_names": [
+    "U/t",
+    "tp/t",
+    "tn/t",
+    "V/t",
+    "Vd/t"
+  ],
+  "checkpoint": "checkpoints",
+  "energy_total": "energy.npy",
+  "systems": [
+    {
+      "index": 0,
+      "stem": "L12_Ne114_U0.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U0.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=0  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U0.0_t1.0_tp0.0_tn0.0",
+      "U": 0.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": 0.0,
+      "t_bare": 1.0,
+      "couplings": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 1,
+      "stem": "L12_Ne114_U-1.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-1.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-1  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-1.0_t1.0_tp0.0_tn0.0",
+      "U": -1.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -1.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 2,
+      "stem": "L12_Ne114_U-2.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-2.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-2  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-2.0_t1.0_tp0.0_tn0.0",
+      "U": -2.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -2.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 3,
+      "stem": "L12_Ne114_U-3.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-3.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-3  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-3.0_t1.0_tp0.0_tn0.0",
+      "U": -3.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -3.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -3.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 4,
+      "stem": "L12_Ne114_U-4.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-4.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-4  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-4.0_t1.0_tp0.0_tn0.0",
+      "U": -4.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -4.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -4.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 5,
+      "stem": "L12_Ne114_U-5.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-5.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-5  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-5.0_t1.0_tp0.0_tn0.0",
+      "U": -5.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -5.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -5.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 6,
+      "stem": "L12_Ne114_U-6.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-6.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-6  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-6.0_t1.0_tp0.0_tn0.0",
+      "U": -6.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -6.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -6.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 7,
+      "stem": "L12_Ne114_U-7.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-7.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-7  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-7.0_t1.0_tp0.0_tn0.0",
+      "U": -7.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -7.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -7.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 8,
+      "stem": "L12_Ne114_U-8.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-8.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-8  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-8.0_t1.0_tp0.0_tn0.0",
+      "U": -8.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -8.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -8.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 9,
+      "stem": "L12_Ne114_U-9.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-9.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-9  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-9.0_t1.0_tp0.0_tn0.0",
+      "U": -9.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -9.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -9.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 10,
+      "stem": "L12_Ne114_U-10.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-10.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-10  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-10.0_t1.0_tp0.0_tn0.0",
+      "U": -10.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -10.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -10.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 11,
+      "stem": "L12_Ne114_U-11.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-11.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-11  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-11.0_t1.0_tp0.0_tn0.0",
+      "U": -11.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -11.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -11.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "index": 12,
+      "stem": "L12_Ne114_U-12.0_t1.0_tp0.0_tn0.0_Nmc8320_sbp16_4_6_lr0.005",
+      "energy_file": "energy_U-12.0_t1.0_tp0.0_tn0.0.npy",
+      "label": "U=-12  (baseline: t'=t_n=V=V^d=0)",
+      "tag": "U-12.0_t1.0_tp0.0_tn0.0",
+      "U": -12.0,
+      "t": 1.0,
+      "tprime": 0.0,
+      "tn": 0.0,
+      "V": 0.0,
+      "Vd": 0.0,
+      "U_bare": -12.0,
+      "t_bare": 1.0,
+      "couplings": [
+        -12.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+
+========  flux U=-4.0: already trained to 1000 steps -- measuring only  ========
+
+[2026-12-16T09:28:20.460] error: *** STEP 7714040.0 ON workergpu153 CANCELLED AT 2026-12-16T09:28:20 DUE to SIGNAL Terminated ***
+[2026-12-16T09:28:20.461] error: *** JOB 7714040 ON workergpu153 CANCELLED AT 2026-12-16T09:28:20 DUE to SIGNAL Terminated ***
+srun: Job step aborted: Waiting up to 62 seconds for job step to finish.

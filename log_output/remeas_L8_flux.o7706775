@@ -1,0 +1,586 @@
+======== flux L=8 Ne=50 U=-4.0 ========
+╔═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+║                                                  ⚡ tachys 0.1.5                                                   ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║                                            4 × GPU  (NVIDIA H100 PCIe)                                            ║
+║                                               1 node  ·  4 GPU/node                                               ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║            python 3.13.2  /mnt/home/hlange/Emery_Project/tachys_arch_env/bin/python  (tachys_arch_env)            ║
+║                                            jax 0.11.2  ·  flax 0.12.10                                            ║
+╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+
+  NOTE: no --from_phase_diagram, so this flux run starts from noise.  The stiffness is a
+        small difference between large energies; starting from the trained state at this
+        point of the phase diagram is normally what you want (see warmstart.py).
+
+
+--- foundation batch: 7 twists, 512 walkers each, 3584 in all; observables measured on 8192 per twist ---
+  one Hamiltonian: baseline: t'=t_n=V=V^d=0  (U=-4, t=1)
+  one shared network, in states/fNQS_flux_L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_Nmc512_sbp16_4_6_lr0.005
+  0: theta = (0, 0) pi  [PBC]                       L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_thx0_thy0_Nmc8192_sbp16_4_6_lr0.005
+  1: theta = (-0.05, 0) pi                          L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_thx-0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+  2: theta = (-0.0333333, 0) pi                     L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_thx-0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  3: theta = (-0.0166667, 0) pi                     L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_thx-0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  4: theta = (0.0166667, 0) pi                      L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_thx0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  5: theta = (0.0333333, 0) pi                      L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_thx0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  6: theta = (0.05, 0) pi                           L8_Ne50_U-4.0_t1.0_tp0.0_tn0.0_thx0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+------------------------------------------------------------
+template terms emitted in every twist: U, t   (dropped, zero throughout: V, tn, tprime)
+conditioning vector per twist:
+     cos px   sin px   cos py   sin py  cos psx  sin psx  cos psy  sin psy
+  0   1.000    0.000    1.000    0.000    1.000    0.000    1.000    0.000
+  1   1.000   -0.020    1.000    0.000    1.000    0.000    1.000    0.000
+  2   1.000   -0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  3   1.000   -0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  4   1.000    0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  5   1.000    0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  6   1.000    0.020    1.000    0.000    1.000    0.000    1.000    0.000
+
+resuming from step 1000; 0 steps remaining
+
+=== observables: 8192 chains per twist (of the 3584 in the batch) ===
+    measuring: energy, current, current_full
+    batch layout: 16 snapshot(s) of the whole batch, 10 sweep(s) apart, no burn-in; each twist measured on its own 512 chains x 16 = 8192 samples
+    snapshot sweeps: acceptance 0.307
+    theta = (0, 0) pi  [PBC]: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.02 -> error bars low by x1.03
+    theta = (0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+
+=== observables: twist 0, theta = (0, 0) pi  [PBC] ===
+  E/N = -2.395679 +- 0.000068   Var(E_loc)/N = 0.0024   (8192 chains)
+  dE/dtheta = (-0.00000 +- 0.00367, +0.00001 +- 0.00363)   (8192 chains)
+  dE/dtheta_x = -0.00021   = HF -0.00000 +- 0.00367   + response -0.00020 +- 0.00028
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00363   + response +0.00000 +- 0.00000
+
+=== observables: twist 1, theta = (-0.05, 0) pi ===
+  E/N = -2.395519 +- 0.000075   Var(E_loc)/N = 0.0030   (8192 chains)
+  dE/dtheta = (-0.10458 +- 0.00375, +0.00001 +- 0.00377)   (8192 chains)
+  dE/dtheta_x = -0.12137   = HF -0.10458 +- 0.00375   + response -0.01679 +- 0.00806
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00377   + response +0.00000 +- 0.00000
+
+=== observables: twist 2, theta = (-0.0333333, 0) pi ===
+  E/N = -2.395725 +- 0.000081   Var(E_loc)/N = 0.0034   (8192 chains)
+  dE/dtheta = (-0.07009 +- 0.00369, +0.00001 +- 0.00366)   (8192 chains)
+  dE/dtheta_x = -0.07202   = HF -0.07009 +- 0.00369   + response -0.00193 +- 0.00093
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00366   + response +0.00000 +- 0.00000
+
+=== observables: twist 3, theta = (-0.0166667, 0) pi ===
+  E/N = -2.395757 +- 0.000065   Var(E_loc)/N = 0.0022   (8192 chains)
+  dE/dtheta = (-0.03521 +- 0.00380, +0.00001 +- 0.00367)   (8192 chains)
+  dE/dtheta_x = -0.03458   = HF -0.03521 +- 0.00380   + response +0.00063 +- 0.00029
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00367   + response +0.00000 +- 0.00000
+
+=== observables: twist 4, theta = (0.0166667, 0) pi ===
+  E/N = -2.395828 +- 0.000069   Var(E_loc)/N = 0.0025   (8192 chains)
+  dE/dtheta = (+0.03497 +- 0.00374, +0.00001 +- 0.00374)   (8192 chains)
+  dE/dtheta_x = +0.03186   = HF +0.03497 +- 0.00374   + response -0.00311 +- 0.00084
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00374   + response +0.00000 +- 0.00000
+
+=== observables: twist 5, theta = (0.0333333, 0) pi ===
+  E/N = -2.395747 +- 0.000069   Var(E_loc)/N = 0.0025   (8192 chains)
+  dE/dtheta = (+0.07016 +- 0.00371, +0.00001 +- 0.00388)   (8192 chains)
+  dE/dtheta_x = +0.07048   = HF +0.07016 +- 0.00371   + response +0.00033 +- 0.00083
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00388   + response +0.00000 +- 0.00000
+
+=== observables: twist 6, theta = (0.05, 0) pi ===
+  E/N = -2.395621 +- 0.000070   Var(E_loc)/N = 0.0026   (8192 chains)
+  dE/dtheta = (+0.10482 +- 0.00377, +0.00001 +- 0.00372)   (8192 chains)
+  dE/dtheta_x = +0.11368   = HF +0.10482 +- 0.00377   + response +0.00886 +- 0.00349
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00372   + response +0.00000 +- 0.00000
+W1215 19:47:18.150047 2353210 pjrt_client.cc:1605] WatchTasksAsync failed for task 0: CANCELLED: CANCELLED
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:CANCELLED:CANCELLED [type.googleapis.com/tensorflow.DerivedStatus='']
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 19:47:18.150716 2353203 pjrt_client.cc:1605] WatchTasksAsync failed for task 2: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 19:47:18.150731 2353205 pjrt_client.cc:1605] WatchTasksAsync failed for task 3: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 19:47:18.151409 2353204 pjrt_client.cc:1605] WatchTasksAsync failed for task 1: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+======== flux L=8 Ne=50 U=-6.0 ========
+╔═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+║                                                  ⚡ tachys 0.1.5                                                   ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║                                            4 × GPU  (NVIDIA H100 PCIe)                                            ║
+║                                               1 node  ·  4 GPU/node                                               ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║            python 3.13.2  /mnt/home/hlange/Emery_Project/tachys_arch_env/bin/python  (tachys_arch_env)            ║
+║                                            jax 0.11.2  ·  flax 0.12.10                                            ║
+╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+
+  NOTE: no --from_phase_diagram, so this flux run starts from noise.  The stiffness is a
+        small difference between large energies; starting from the trained state at this
+        point of the phase diagram is normally what you want (see warmstart.py).
+
+
+--- foundation batch: 7 twists, 512 walkers each, 3584 in all; observables measured on 8192 per twist ---
+  one Hamiltonian: baseline: t'=t_n=V=V^d=0  (U=-6, t=1)
+  one shared network, in states/fNQS_flux_L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_Nmc512_sbp16_4_6_lr0.005
+  0: theta = (0, 0) pi  [PBC]                       L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_thx0_thy0_Nmc8192_sbp16_4_6_lr0.005
+  1: theta = (-0.05, 0) pi                          L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_thx-0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+  2: theta = (-0.0333333, 0) pi                     L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_thx-0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  3: theta = (-0.0166667, 0) pi                     L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_thx-0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  4: theta = (0.0166667, 0) pi                      L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_thx0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  5: theta = (0.0333333, 0) pi                      L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_thx0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  6: theta = (0.05, 0) pi                           L8_Ne50_U-6.0_t1.0_tp0.0_tn0.0_thx0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+------------------------------------------------------------
+template terms emitted in every twist: U, t   (dropped, zero throughout: V, tn, tprime)
+conditioning vector per twist:
+     cos px   sin px   cos py   sin py  cos psx  sin psx  cos psy  sin psy
+  0   1.000    0.000    1.000    0.000    1.000    0.000    1.000    0.000
+  1   1.000   -0.020    1.000    0.000    1.000    0.000    1.000    0.000
+  2   1.000   -0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  3   1.000   -0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  4   1.000    0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  5   1.000    0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  6   1.000    0.020    1.000    0.000    1.000    0.000    1.000    0.000
+
+resuming from step 1000; 0 steps remaining
+
+=== observables: 8192 chains per twist (of the 3584 in the batch) ===
+    measuring: energy, current, current_full
+    batch layout: 16 snapshot(s) of the whole batch, 10 sweep(s) apart, no burn-in; each twist measured on its own 512 chains x 16 = 8192 samples
+    snapshot sweeps: acceptance 0.167
+    theta = (0, 0) pi  [PBC]: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.02 -> error bars low by x1.02
+    theta = (0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.03 -> error bars low by x1.03
+    theta = (0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+
+=== observables: twist 0, theta = (0, 0) pi  [PBC] ===
+  E/N = -2.974348 +- 0.000040   Var(E_loc)/N = 0.0008   (8192 chains)
+  dE/dtheta = (-0.00000 +- 0.00414, -0.00000 +- 0.00407)   (8192 chains)
+  dE/dtheta_x = -0.00004   = HF -0.00000 +- 0.00414   + response -0.00004 +- 0.00007
+  dE/dtheta_y = -0.00000   = HF -0.00000 +- 0.00407   + response +0.00000 +- 0.00000
+
+=== observables: twist 1, theta = (-0.05, 0) pi ===
+  E/N = -2.974107 +- 0.000041   Var(E_loc)/N = 0.0009   (8192 chains)
+  dE/dtheta = (-0.08681 +- 0.00421, -0.00000 +- 0.00420)   (8192 chains)
+  dE/dtheta_x = -0.08613   = HF -0.08681 +- 0.00421   + response +0.00068 +- 0.00037
+  dE/dtheta_y = -0.00000   = HF -0.00000 +- 0.00420   + response +0.00000 +- 0.00000
+
+=== observables: twist 2, theta = (-0.0333333, 0) pi ===
+  E/N = -2.974268 +- 0.000050   Var(E_loc)/N = 0.0013   (8192 chains)
+  dE/dtheta = (-0.05824 +- 0.00418, -0.00000 +- 0.00410)   (8192 chains)
+  dE/dtheta_x = -0.05853   = HF -0.05824 +- 0.00418   + response -0.00029 +- 0.00020
+  dE/dtheta_y = -0.00000   = HF -0.00000 +- 0.00410   + response +0.00000 +- 0.00000
+
+=== observables: twist 3, theta = (-0.0166667, 0) pi ===
+  E/N = -2.974244 +- 0.000042   Var(E_loc)/N = 0.0009   (8192 chains)
+  dE/dtheta = (-0.02895 +- 0.00419, -0.00000 +- 0.00417)   (8192 chains)
+  dE/dtheta_x = -0.02908   = HF -0.02895 +- 0.00419   + response -0.00013 +- 0.00013
+  dE/dtheta_y = -0.00000   = HF -0.00000 +- 0.00417   + response +0.00000 +- 0.00000
+
+=== observables: twist 4, theta = (0.0166667, 0) pi ===
+  E/N = -2.974343 +- 0.000039   Var(E_loc)/N = 0.0008   (8192 chains)
+  dE/dtheta = (+0.02884 +- 0.00414, -0.00000 +- 0.00421)   (8192 chains)
+  dE/dtheta_x = +0.02913   = HF +0.02884 +- 0.00414   + response +0.00029 +- 0.00011
+  dE/dtheta_y = -0.00000   = HF -0.00000 +- 0.00421   + response +0.00000 +- 0.00000
+
+=== observables: twist 5, theta = (0.0333333, 0) pi ===
+  E/N = -2.974250 +- 0.000046   Var(E_loc)/N = 0.0011   (8192 chains)
+  dE/dtheta = (+0.05822 +- 0.00419, -0.00000 +- 0.00419)   (8192 chains)
+  dE/dtheta_x = +0.05865   = HF +0.05822 +- 0.00419   + response +0.00043 +- 0.00023
+  dE/dtheta_y = -0.00000   = HF -0.00000 +- 0.00419   + response +0.00000 +- 0.00000
+
+=== observables: twist 6, theta = (0.05, 0) pi ===
+  E/N = -2.974159 +- 0.000039   Var(E_loc)/N = 0.0008   (8192 chains)
+  dE/dtheta = (+0.08696 +- 0.00414, -0.00000 +- 0.00413)   (8192 chains)
+  dE/dtheta_x = +0.08653   = HF +0.08696 +- 0.00414   + response -0.00042 +- 0.00033
+  dE/dtheta_y = -0.00000   = HF -0.00000 +- 0.00413   + response +0.00000 +- 0.00000
+W1215 20:08:57.969111 2871967 pjrt_client.cc:1605] WatchTasksAsync failed for task 0: CANCELLED: CANCELLED
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:CANCELLED:CANCELLED [type.googleapis.com/tensorflow.DerivedStatus='']
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:08:57.969793 2871968 pjrt_client.cc:1605] WatchTasksAsync failed for task 3: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:08:57.970111 2871974 pjrt_client.cc:1605] WatchTasksAsync failed for task 1: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:08:57.972025 2871969 pjrt_client.cc:1605] WatchTasksAsync failed for task 2: CANCELLED: CANCELLED
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:CANCELLED:CANCELLED [type.googleapis.com/tensorflow.DerivedStatus='']
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+======== flux L=8 Ne=50 U=-8.0 ========
+╔═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+║                                                  ⚡ tachys 0.1.5                                                   ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║                                            4 × GPU  (NVIDIA H100 PCIe)                                            ║
+║                                               1 node  ·  4 GPU/node                                               ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║            python 3.13.2  /mnt/home/hlange/Emery_Project/tachys_arch_env/bin/python  (tachys_arch_env)            ║
+║                                            jax 0.11.2  ·  flax 0.12.10                                            ║
+╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+
+  NOTE: no --from_phase_diagram, so this flux run starts from noise.  The stiffness is a
+        small difference between large energies; starting from the trained state at this
+        point of the phase diagram is normally what you want (see warmstart.py).
+
+
+--- foundation batch: 7 twists, 512 walkers each, 3584 in all; observables measured on 8192 per twist ---
+  one Hamiltonian: baseline: t'=t_n=V=V^d=0  (U=-8, t=1)
+  one shared network, in states/fNQS_flux_L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_Nmc512_sbp16_4_6_lr0.005
+  0: theta = (0, 0) pi  [PBC]                       L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_thx0_thy0_Nmc8192_sbp16_4_6_lr0.005
+  1: theta = (-0.05, 0) pi                          L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_thx-0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+  2: theta = (-0.0333333, 0) pi                     L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_thx-0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  3: theta = (-0.0166667, 0) pi                     L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_thx-0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  4: theta = (0.0166667, 0) pi                      L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_thx0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  5: theta = (0.0333333, 0) pi                      L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_thx0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  6: theta = (0.05, 0) pi                           L8_Ne50_U-8.0_t1.0_tp0.0_tn0.0_thx0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+------------------------------------------------------------
+template terms emitted in every twist: U, t   (dropped, zero throughout: V, tn, tprime)
+conditioning vector per twist:
+     cos px   sin px   cos py   sin py  cos psx  sin psx  cos psy  sin psy
+  0   1.000    0.000    1.000    0.000    1.000    0.000    1.000    0.000
+  1   1.000   -0.020    1.000    0.000    1.000    0.000    1.000    0.000
+  2   1.000   -0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  3   1.000   -0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  4   1.000    0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  5   1.000    0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  6   1.000    0.020    1.000    0.000    1.000    0.000    1.000    0.000
+
+resuming from step 1000; 0 steps remaining
+
+=== observables: 8192 chains per twist (of the 3584 in the batch) ===
+    measuring: energy, current, current_full
+    batch layout: 16 snapshot(s) of the whole batch, 10 sweep(s) apart, no burn-in; each twist measured on its own 512 chains x 16 = 8192 samples
+    snapshot sweeps: acceptance 0.101
+    theta = (0, 0) pi  [PBC]: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (-0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.02 -> error bars low by x1.03
+    theta = (-0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.02 -> error bars low by x1.02
+    theta = (0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+
+=== observables: twist 0, theta = (0, 0) pi  [PBC] ===
+  E/N = -3.625463 +- 0.000025   Var(E_loc)/N = 0.0003   (8192 chains)
+  dE/dtheta = (-0.00001 +- 0.00454, +0.00002 +- 0.00458)   (8192 chains)
+  dE/dtheta_x = -0.00000   = HF -0.00001 +- 0.00454   + response +0.00001 +- 0.00002
+  dE/dtheta_y = +0.00002   = HF +0.00002 +- 0.00458   + response +0.00000 +- 0.00000
+
+=== observables: twist 1, theta = (-0.05, 0) pi ===
+  E/N = -3.625531 +- 0.000027   Var(E_loc)/N = 0.0004   (8192 chains)
+  dE/dtheta = (-0.07241 +- 0.00451, +0.00002 +- 0.00454)   (8192 chains)
+  dE/dtheta_x = -0.07251   = HF -0.07241 +- 0.00451   + response -0.00010 +- 0.00007
+  dE/dtheta_y = +0.00002   = HF +0.00002 +- 0.00454   + response +0.00000 +- 0.00000
+
+=== observables: twist 2, theta = (-0.0333333, 0) pi ===
+  E/N = -3.625549 +- 0.000028   Var(E_loc)/N = 0.0004   (8192 chains)
+  dE/dtheta = (-0.04821 +- 0.00455, +0.00002 +- 0.00452)   (8192 chains)
+  dE/dtheta_x = -0.04817   = HF -0.04821 +- 0.00455   + response +0.00004 +- 0.00008
+  dE/dtheta_y = +0.00002   = HF +0.00002 +- 0.00452   + response +0.00000 +- 0.00000
+
+=== observables: twist 3, theta = (-0.0166667, 0) pi ===
+  E/N = -3.625749 +- 0.000023   Var(E_loc)/N = 0.0003   (8192 chains)
+  dE/dtheta = (-0.02421 +- 0.00449, +0.00001 +- 0.00447)   (8192 chains)
+  dE/dtheta_x = -0.02422   = HF -0.02421 +- 0.00449   + response -0.00001 +- 0.00003
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00447   + response +0.00000 +- 0.00000
+
+=== observables: twist 4, theta = (0.0166667, 0) pi ===
+  E/N = -3.625607 +- 0.000025   Var(E_loc)/N = 0.0003   (8192 chains)
+  dE/dtheta = (+0.02415 +- 0.00452, +0.00002 +- 0.00457)   (8192 chains)
+  dE/dtheta_x = +0.02417   = HF +0.02415 +- 0.00452   + response +0.00002 +- 0.00002
+  dE/dtheta_y = +0.00002   = HF +0.00002 +- 0.00457   + response +0.00000 +- 0.00000
+
+=== observables: twist 5, theta = (0.0333333, 0) pi ===
+  E/N = -3.625525 +- 0.000029   Var(E_loc)/N = 0.0004   (8192 chains)
+  dE/dtheta = (+0.04818 +- 0.00449, +0.00002 +- 0.00447)   (8192 chains)
+  dE/dtheta_x = +0.04823   = HF +0.04818 +- 0.00449   + response +0.00006 +- 0.00007
+  dE/dtheta_y = +0.00002   = HF +0.00002 +- 0.00447   + response +0.00000 +- 0.00000
+
+=== observables: twist 6, theta = (0.05, 0) pi ===
+  E/N = -3.625495 +- 0.000041   Var(E_loc)/N = 0.0009   (8192 chains)
+  dE/dtheta = (+0.07228 +- 0.00442, +0.00002 +- 0.00456)   (8192 chains)
+  dE/dtheta_x = +0.07218   = HF +0.07228 +- 0.00442   + response -0.00011 +- 0.00017
+  dE/dtheta_y = +0.00002   = HF +0.00002 +- 0.00456   + response +0.00000 +- 0.00000
+W1215 20:30:32.363653 3390392 pjrt_client.cc:1605] WatchTasksAsync failed for task 3: CANCELLED: CANCELLED
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:CANCELLED:CANCELLED [type.googleapis.com/tensorflow.DerivedStatus='']
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:30:32.363718 3390393 pjrt_client.cc:1605] WatchTasksAsync failed for task 2: CANCELLED: CANCELLED
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:CANCELLED:CANCELLED [type.googleapis.com/tensorflow.DerivedStatus='']
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:30:32.364195 3390398 pjrt_client.cc:1605] WatchTasksAsync failed for task 1: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:30:37.364835 3390391 pjrt_client.cc:1605] WatchTasksAsync failed for task 0: UNAVAILABLE: Cancelling all calls
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:Cancelling all calls
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+======== flux L=8 Ne=50 U=-10.0 ========
+╔═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+║                                                  ⚡ tachys 0.1.5                                                   ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║                                            4 × GPU  (NVIDIA H100 PCIe)                                            ║
+║                                               1 node  ·  4 GPU/node                                               ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║            python 3.13.2  /mnt/home/hlange/Emery_Project/tachys_arch_env/bin/python  (tachys_arch_env)            ║
+║                                            jax 0.11.2  ·  flax 0.12.10                                            ║
+╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+
+  NOTE: no --from_phase_diagram, so this flux run starts from noise.  The stiffness is a
+        small difference between large energies; starting from the trained state at this
+        point of the phase diagram is normally what you want (see warmstart.py).
+
+
+--- foundation batch: 7 twists, 512 walkers each, 3584 in all; observables measured on 8192 per twist ---
+  one Hamiltonian: baseline: t'=t_n=V=V^d=0  (U=-10, t=1)
+  one shared network, in states/fNQS_flux_L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_Nmc512_sbp16_4_6_lr0.005
+  0: theta = (0, 0) pi  [PBC]                       L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_thx0_thy0_Nmc8192_sbp16_4_6_lr0.005
+  1: theta = (-0.05, 0) pi                          L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_thx-0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+  2: theta = (-0.0333333, 0) pi                     L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_thx-0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  3: theta = (-0.0166667, 0) pi                     L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_thx-0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  4: theta = (0.0166667, 0) pi                      L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_thx0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  5: theta = (0.0333333, 0) pi                      L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_thx0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  6: theta = (0.05, 0) pi                           L8_Ne50_U-10.0_t1.0_tp0.0_tn0.0_thx0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+------------------------------------------------------------
+template terms emitted in every twist: U, t   (dropped, zero throughout: V, tn, tprime)
+conditioning vector per twist:
+     cos px   sin px   cos py   sin py  cos psx  sin psx  cos psy  sin psy
+  0   1.000    0.000    1.000    0.000    1.000    0.000    1.000    0.000
+  1   1.000   -0.020    1.000    0.000    1.000    0.000    1.000    0.000
+  2   1.000   -0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  3   1.000   -0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  4   1.000    0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  5   1.000    0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  6   1.000    0.020    1.000    0.000    1.000    0.000    1.000    0.000
+
+resuming from step 1000; 0 steps remaining
+
+=== observables: 8192 chains per twist (of the 3584 in the batch) ===
+    measuring: energy, current, current_full
+    batch layout: 16 snapshot(s) of the whole batch, 10 sweep(s) apart, no burn-in; each twist measured on its own 512 chains x 16 = 8192 samples
+    snapshot sweeps: acceptance 0.067
+    theta = (0, 0) pi  [PBC]: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (-0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (-0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.03 -> error bars low by x1.03
+    theta = (0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+
+=== observables: twist 0, theta = (0, 0) pi  [PBC] ===
+  E/N = -4.318961 +- 0.000025   Var(E_loc)/N = 0.0003   (8192 chains)
+  dE/dtheta = (-0.00002 +- 0.00481, +0.00000 +- 0.00475)   (8192 chains)
+  dE/dtheta_x = -0.00001   = HF -0.00002 +- 0.00481   + response +0.00001 +- 0.00003
+  dE/dtheta_y = +0.00000   = HF +0.00000 +- 0.00475   + response +0.00000 +- 0.00000
+
+=== observables: twist 1, theta = (-0.05, 0) pi ===
+  E/N = -4.318940 +- 0.000025   Var(E_loc)/N = 0.0003   (8192 chains)
+  dE/dtheta = (-0.06158 +- 0.00469, +0.00001 +- 0.00477)   (8192 chains)
+  dE/dtheta_x = -0.06154   = HF -0.06158 +- 0.00469   + response +0.00005 +- 0.00004
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00477   + response +0.00000 +- 0.00000
+
+=== observables: twist 2, theta = (-0.0333333, 0) pi ===
+  E/N = -4.318970 +- 0.000019   Var(E_loc)/N = 0.0002   (8192 chains)
+  dE/dtheta = (-0.04106 +- 0.00478, +0.00001 +- 0.00469)   (8192 chains)
+  dE/dtheta_x = -0.04105   = HF -0.04106 +- 0.00478   + response +0.00001 +- 0.00003
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00469   + response +0.00000 +- 0.00000
+
+=== observables: twist 3, theta = (-0.0166667, 0) pi ===
+  E/N = -4.318963 +- 0.000023   Var(E_loc)/N = 0.0003   (8192 chains)
+  dE/dtheta = (-0.02056 +- 0.00477, +0.00001 +- 0.00464)   (8192 chains)
+  dE/dtheta_x = -0.02061   = HF -0.02056 +- 0.00477   + response -0.00005 +- 0.00003
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00464   + response +0.00000 +- 0.00000
+
+=== observables: twist 4, theta = (0.0166667, 0) pi ===
+  E/N = -4.319000 +- 0.000018   Var(E_loc)/N = 0.0002   (8192 chains)
+  dE/dtheta = (+0.02033 +- 0.00465, +0.00001 +- 0.00485)   (8192 chains)
+  dE/dtheta_x = +0.02033   = HF +0.02033 +- 0.00465   + response -0.00000 +- 0.00001
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00485   + response +0.00000 +- 0.00000
+
+=== observables: twist 5, theta = (0.0333333, 0) pi ===
+  E/N = -4.318950 +- 0.000020   Var(E_loc)/N = 0.0002   (8192 chains)
+  dE/dtheta = (+0.04118 +- 0.00474, +0.00001 +- 0.00467)   (8192 chains)
+  dE/dtheta_x = +0.04120   = HF +0.04118 +- 0.00474   + response +0.00001 +- 0.00002
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00467   + response +0.00000 +- 0.00000
+
+=== observables: twist 6, theta = (0.05, 0) pi ===
+  E/N = -4.318885 +- 0.000020   Var(E_loc)/N = 0.0002   (8192 chains)
+  dE/dtheta = (+0.06114 +- 0.00470, +0.00001 +- 0.00481)   (8192 chains)
+  dE/dtheta_x = +0.06110   = HF +0.06114 +- 0.00470   + response -0.00004 +- 0.00004
+  dE/dtheta_y = +0.00001   = HF +0.00001 +- 0.00481   + response +0.00000 +- 0.00000
+W1215 20:52:10.757970 3904179 pjrt_client.cc:1605] WatchTasksAsync failed for task 2: UNAVAILABLE: failed to connect to all addresses; last error: UNAVAILABLE: ipv4:10.250.149.109:63639: recvmsg:Connection reset by peer
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNAVAILABLE: ipv4:10.250.149.109:63639: recvmsg:Connection reset by peer
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:52:10.758231 3904178 pjrt_client.cc:1605] WatchTasksAsync failed for task 3: UNAVAILABLE: failed to connect to all addresses; last error: UNAVAILABLE: ipv4:10.250.149.109:63639: recvmsg:Connection reset by peer
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNAVAILABLE: ipv4:10.250.149.109:63639: recvmsg:Connection reset by peer
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:52:10.761406 3904180 pjrt_client.cc:1605] WatchTasksAsync failed for task 1: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 20:52:15.757838 3904177 pjrt_client.cc:1605] WatchTasksAsync failed for task 0: UNAVAILABLE: Cancelling all calls
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:Cancelling all calls
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+======== flux L=8 Ne=50 U=-12.0 ========
+╔═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗
+║                                                  ⚡ tachys 0.1.5                                                   ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║                                            4 × GPU  (NVIDIA H100 PCIe)                                            ║
+║                                               1 node  ·  4 GPU/node                                               ║
+╟───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╢
+║            python 3.13.2  /mnt/home/hlange/Emery_Project/tachys_arch_env/bin/python  (tachys_arch_env)            ║
+║                                            jax 0.11.2  ·  flax 0.12.10                                            ║
+╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
+
+  NOTE: no --from_phase_diagram, so this flux run starts from noise.  The stiffness is a
+        small difference between large energies; starting from the trained state at this
+        point of the phase diagram is normally what you want (see warmstart.py).
+
+
+--- foundation batch: 7 twists, 512 walkers each, 3584 in all; observables measured on 8192 per twist ---
+  one Hamiltonian: baseline: t'=t_n=V=V^d=0  (U=-12, t=1)
+  one shared network, in states/fNQS_flux_L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_Nmc512_sbp16_4_6_lr0.005
+  0: theta = (0, 0) pi  [PBC]                       L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_thx0_thy0_Nmc8192_sbp16_4_6_lr0.005
+  1: theta = (-0.05, 0) pi                          L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_thx-0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+  2: theta = (-0.0333333, 0) pi                     L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_thx-0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  3: theta = (-0.0166667, 0) pi                     L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_thx-0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  4: theta = (0.0166667, 0) pi                      L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_thx0.0166667_thy0_Nmc8192_sbp16_4_6_lr0.005
+  5: theta = (0.0333333, 0) pi                      L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_thx0.0333333_thy0_Nmc8192_sbp16_4_6_lr0.005
+  6: theta = (0.05, 0) pi                           L8_Ne50_U-12.0_t1.0_tp0.0_tn0.0_thx0.05_thy0_Nmc8192_sbp16_4_6_lr0.005
+------------------------------------------------------------
+template terms emitted in every twist: U, t   (dropped, zero throughout: V, tn, tprime)
+conditioning vector per twist:
+     cos px   sin px   cos py   sin py  cos psx  sin psx  cos psy  sin psy
+  0   1.000    0.000    1.000    0.000    1.000    0.000    1.000    0.000
+  1   1.000   -0.020    1.000    0.000    1.000    0.000    1.000    0.000
+  2   1.000   -0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  3   1.000   -0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  4   1.000    0.007    1.000    0.000    1.000    0.000    1.000    0.000
+  5   1.000    0.013    1.000    0.000    1.000    0.000    1.000    0.000
+  6   1.000    0.020    1.000    0.000    1.000    0.000    1.000    0.000
+
+resuming from step 1000; 0 steps remaining
+
+=== observables: 8192 chains per twist (of the 3584 in the batch) ===
+    measuring: energy, current, current_full
+    batch layout: 16 snapshot(s) of the whole batch, 10 sweep(s) apart, no burn-in; each twist measured on its own 512 chains x 16 = 8192 samples
+    snapshot sweeps: acceptance 0.047
+    theta = (0, 0) pi  [PBC]: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (-0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (-0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.01 -> error bars low by x1.01
+    theta = (-0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.03 -> error bars low by x1.04
+    theta = (0.0166667, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+    theta = (0.0333333, 0) pi: lag-1 autocorrelation of D across snapshots 0.02 -> error bars low by x1.02
+    theta = (0.05, 0) pi: lag-1 autocorrelation of D across snapshots 0.00 -> error bars low by x1.00
+
+=== observables: twist 0, theta = (0, 0) pi  [PBC] ===
+  E/N = -5.037625 +- 0.000014   Var(E_loc)/N = 0.0001   (8192 chains)
+  dE/dtheta = (-0.00002 +- 0.00485, -0.00001 +- 0.00487)   (8192 chains)
+  dE/dtheta_x = -0.00005   = HF -0.00002 +- 0.00485   + response -0.00003 +- 0.00001
+  dE/dtheta_y = -0.00001   = HF -0.00001 +- 0.00487   + response +0.00000 +- 0.00000
+
+=== observables: twist 1, theta = (-0.05, 0) pi ===
+  E/N = -5.037558 +- 0.000019   Var(E_loc)/N = 0.0002   (8192 chains)
+  dE/dtheta = (-0.05257 +- 0.00486, -0.00001 +- 0.00492)   (8192 chains)
+  dE/dtheta_x = -0.05266   = HF -0.05257 +- 0.00486   + response -0.00009 +- 0.00009
+  dE/dtheta_y = -0.00001   = HF -0.00001 +- 0.00492   + response +0.00000 +- 0.00000
+
+=== observables: twist 2, theta = (-0.0333333, 0) pi ===
+  E/N = -5.037590 +- 0.000022   Var(E_loc)/N = 0.0003   (8192 chains)
+  dE/dtheta = (-0.03502 +- 0.00484, -0.00001 +- 0.00496)   (8192 chains)
+  dE/dtheta_x = -0.03504   = HF -0.03502 +- 0.00484   + response -0.00002 +- 0.00004
+  dE/dtheta_y = -0.00001   = HF -0.00001 +- 0.00496   + response +0.00000 +- 0.00000
+
+=== observables: twist 3, theta = (-0.0166667, 0) pi ===
+  E/N = -5.037569 +- 0.000015   Var(E_loc)/N = 0.0001   (8192 chains)
+  dE/dtheta = (-0.01758 +- 0.00488, -0.00001 +- 0.00485)   (8192 chains)
+  dE/dtheta_x = -0.01759   = HF -0.01758 +- 0.00488   + response -0.00001 +- 0.00001
+  dE/dtheta_y = -0.00001   = HF -0.00001 +- 0.00485   + response +0.00000 +- 0.00000
+
+=== observables: twist 4, theta = (0.0166667, 0) pi ===
+  E/N = -5.037622 +- 0.000015   Var(E_loc)/N = 0.0001   (8192 chains)
+  dE/dtheta = (+0.01767 +- 0.00484, -0.00001 +- 0.00495)   (8192 chains)
+  dE/dtheta_x = +0.01767   = HF +0.01767 +- 0.00484   + response -0.00001 +- 0.00001
+  dE/dtheta_y = -0.00001   = HF -0.00001 +- 0.00495   + response +0.00000 +- 0.00000
+
+=== observables: twist 5, theta = (0.0333333, 0) pi ===
+  E/N = -5.037588 +- 0.000019   Var(E_loc)/N = 0.0002   (8192 chains)
+  dE/dtheta = (+0.03539 +- 0.00498, -0.00001 +- 0.00504)   (8192 chains)
+  dE/dtheta_x = +0.03532   = HF +0.03539 +- 0.00498   + response -0.00006 +- 0.00004
+  dE/dtheta_y = -0.00001   = HF -0.00001 +- 0.00504   + response +0.00000 +- 0.00000
+
+=== observables: twist 6, theta = (0.05, 0) pi ===
+  E/N = -5.037548 +- 0.000027   Var(E_loc)/N = 0.0004   (8192 chains)
+  dE/dtheta = (+0.05302 +- 0.00500, -0.00001 +- 0.00493)   (8192 chains)
+  dE/dtheta_x = +0.05288   = HF +0.05302 +- 0.00500   + response -0.00015 +- 0.00026
+  dE/dtheta_y = -0.00001   = HF -0.00001 +- 0.00493   + response +0.00000 +- 0.00000
+W1215 21:13:50.120171  229522 pjrt_client.cc:1605] WatchTasksAsync failed for task 3: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 21:13:50.120292  229529 pjrt_client.cc:1605] WatchTasksAsync failed for task 1: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 21:13:50.122624  229523 pjrt_client.cc:1605] WatchTasksAsync failed for task 2: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+W1215 21:13:50.122767  229528 pjrt_client.cc:1605] WatchTasksAsync failed for task 0: UNAVAILABLE: failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+Additional GRPC error information from remote target coordination_service while calling /xla.coordination.CoordinationService/WatchTasks:
+:UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:10.250.149.109:63639: Failed to connect to remote host: Connection refused
+=== Source Location Trace: ===
+external/xla+/xla/tsl/distributed_runtime/rpc/grpc_util.h:89
+
+all flux runs done

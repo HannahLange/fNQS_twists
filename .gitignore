@@ -1,0 +1,6 @@
+states/
+results/
+figures/
+__pycache__/
+*.pdf
+*.png

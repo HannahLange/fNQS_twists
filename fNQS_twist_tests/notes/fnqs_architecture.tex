@@ -1,0 +1,322 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=blue!55!black,citecolor=blue!55!black,
+            urlcolor=blue!55!black]{hyperref}
+\usepackage{xcolor}
+
+% hyperref turns headings into PDF bookmarks; neutralise the maths there
+\pdfstringdefDisableCommands{%
+  \def\bm#1{#1}%
+  \def\mathrm#1{#1}%
+  \def\mathcal#1{#1}%
+  \def\hfill{ }%
+  \def\code#1{#1}%
+  \def\cv{c}\def\rv{r}\def\xv{x}%
+}
+\usepackage{tikz}
+\usetikzlibrary{calc,positioning,arrows.meta,fit,backgrounds}
+
+\newcommand{\rv}{{\bm{r}}}
+\newcommand{\cv}{{\bm{c}}}
+\newcommand{\xv}{{\bm{x}}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\dmodel}{d_{\mathrm{model}}}
+\newcommand{\Ns}{N_{\mathrm{s}}}
+\newcommand{\Vd}{V^{\mathrm{d}}}
+\newcommand{\new}{\textcolor{orange!75!black}{$\bullet$}\;}
+
+\title{\vspace{-1.5cm}\bfseries What fNQS changes in the SBP ansatz\\
+\large The delta from \code{spin\_token\_sbp} to the conditioned, shared network}
+\author{Working note --- \code{fNQS/foundation\_sbp.py}}
+\date{7 December 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.8cm}
+
+\noindent\rule{\textwidth}{0.4pt}
+\par\vspace{0.15cm}
+\small
+\noindent \textbf{Scope.} The baseline is the ansatz the single-system runs use,
+\code{tachys\_architectures.spin\_token\_sbp}, as called by \code{NQS/run\_nqs.py}. This note
+describes \emph{only what fNQS does differently}; the baseline's own pieces --- tokens, embedding,
+the displacement-kernel attention, the pairing head --- are taken as known and are written out in
+full in \code{fNQS/ARCHITECTURE.md} if needed. Everything marked \new is new.
+\par\normalsize
+\vspace{-0.2cm}\noindent\rule{\textwidth}{0.4pt}
+
+\section{The diff at a glance}
+
+\begin{equation}
+\begin{aligned}
+\text{baseline:}\quad \log\psi(\xv) &=
+  \mathrm{PairingHead}\big(\mathrm{LN}(\mathrm{Encoder}(\mathrm{Emb}(\mathrm{tokens}(\xv)))),\,\xv\big)\\[2pt]
+\text{fNQS:}\quad \log\psi(\xv;\cv) &=
+  \mathrm{PairingHead}\big(\mathrm{LN}(\mathrm{Encoder}(
+  \textcolor{orange!75!black}{\mathbf{FiLM}_{\cv}}(\mathrm{Emb}(\mathrm{tokens}(\xv))))),\,\xv\big)
+\end{aligned}
+\label{eq:diff}
+\end{equation}
+
+\noindent One module is inserted, and one extra input is threaded to it. That is the entire change
+to the forward pass. Everything else in this note is a consequence of it.
+
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & baseline (\code{NQS}) & fNQS \\
+\midrule
+state              & \code{FermionState} & \new \code{FermionFoundationState}: $+\,\cv$, \code{system\_ids} \\
+tokens, embedding  & \multicolumn{2}{l}{unchanged} \\
+conditioning       & --- & \new \code{FiLM} before the encoder (\code{--film\_every\_layer}: and each block) \\
+encoder blocks     & \multicolumn{2}{l}{unchanged in form; \new re-parented, see \S\ref{sec:paths}} \\
+pairing head       & \multicolumn{2}{l}{unchanged, and deliberately \emph{not} conditioned (\S\ref{sec:shared})} \\
+parameters         & $279\,425$ & \new $288\,129$ $(+3.1\%)$; $340\,353$ with \code{--film\_every\_layer 1} \\
+one network per    & Hamiltonian & \new sweep \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=4.5mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=8mm,
+              font=\small, text=black!55, draw=black!35},
+  nw/.style={draw=orange!75!black, very thick, rounded corners=2pt, align=center, inner sep=4pt,
+             minimum height=8mm, font=\small, fill=orange!14},
+  ar/.style={-{Latex[length=2mm]}, thick, black!45},
+  arn/.style={-{Latex[length=2mm]}, very thick, orange!75!black},
+  lbl/.style={font=\scriptsize\itshape, text=black!60}
+]
+\node[box] (tok)  {tokens\\[-1pt]$(M, 2\Ns)$};
+\node[box, right=of tok] (emb) {Embedding\\[-1pt]$(M, 2\Ns, \dmodel)$};
+\node[nw, right=of emb] (film) {$\mathrm{FiLM}_{\cv}$};
+\node[box, right=of film] (enc) {Encoder\\[-1pt]$6$ blocks};
+\node[box, right=of enc] (ln) {LN};
+\node[box, right=of ln] (head) {PairingHead\\[-1pt]$\log\det A$};
+
+\node[nw, above=9mm of film] (c) {$\cv = (U, t', t_n, V, \Vd)/t$};
+
+\draw[ar] (tok) -- (emb);
+\draw[arn] (emb) -- (film);
+\draw[arn] (film) -- (enc);
+\draw[arn] (c) -- (film);
+\draw[ar] (enc) -- (ln);
+\draw[ar] (ln) -- (head);
+
+\node[lbl, below=1mm of tok]  {unchanged};
+\node[lbl, below=1mm of emb]  {unchanged};
+\node[lbl, below=1mm of enc]  {unchanged};
+\node[lbl, below=1mm of head] {unchanged, shared};
+\node[lbl, text=orange!75!black, below=1mm of film] {\textbf{new}};
+\end{tikzpicture}
+\caption{The insertion point. Grey: taken over from \code{spin\_token\_sbp} unaltered. Orange: the
+change.}
+\end{figure}
+
+\section{Change 1: the state carries the Hamiltonian}
+
+The baseline's walkers carry occupations and nothing else. fNQS uses
+\code{FermionFoundationState}, which adds two per-walker arrays:
+
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+field & shape & what it is \\
+\midrule
+\code{system\_couplings} $=\cv$ & $(M, 5)$ & the dimensionless Hamiltonian of \emph{that walker's} system\\
+\code{system\_ids}              & $(M,)$   & which system the walker belongs to, used by the optimizer\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The batch is $M = n_{\mathrm{sys}}\times$\code{N\_mc\_per\_system} wide, in contiguous
+per-system blocks (\code{per\_system.py}), and \emph{only $\cv$ distinguishes the blocks} --- the
+parameters are one set, shared by every system. That is the whole idea of a foundation run.
+
+\paragraph{\new The five components, always.} \code{System.couplings} reports
+$(U, t', t_n, V, \Vd)/t$ in every mode, including the components that mode holds at zero, so that
+the modes share one architecture and one checkpoint signature. Each is taken against that
+\emph{system's own} $t$, which matters because a nonzero $t_n$ renormalises $t$ from system to
+system (\code{hamiltonian.effective\_parameters}).
+
+\section{Change 2: FiLM, the one new module}
+\label{sec:film}
+
+\begin{equation}
+  x_s \;\longleftarrow\; x_s\odot\big(1 + \gamma(\cv)\big) + \beta(\cv),
+  \qquad
+  [\gamma,\beta] = \mathrm{Dense}_{2\dmodel}\Big(\mathrm{GELU}\big(
+  \mathrm{Dense}_{h}\big(\tfrac{\cv - \mu}{\sigma}\big)\big)\Big)
+  \label{eq:film}
+\end{equation}
+
+a feature-wise linear modulation of the token stream, \textbf{per channel and shared across
+tokens}. Three properties, each deliberate:
+
+\begin{itemize}[leftmargin=1.6em]
+  \item \textbf{Token-shared.} The modulation says \emph{which Hamiltonian}, not \emph{which site}.
+        A token-dependent $\gamma$ would break the translation invariance the baseline is built on
+        --- every kernel in it is indexed by displacement only --- and buy nothing, since $\cv$
+        carries no spatial information.
+  \item \textbf{Zero-initialised} output layer (kernel \emph{and} bias), so $\gamma = \beta = 0$ at
+        step~$0$: the model is then \emph{exactly} the unconditioned baseline. Verified numerically
+        --- at initialisation $\log\psi$ is bit-identical across every row of the coupling table
+        (\S\ref{sec:repro}). The conditioning grows from zero, so the opening steps of a foundation
+        run behave like a single-system run's rather than like a perturbed one.
+  \item \textbf{Placed after the embedding,} i.e. it modulates the input to the backflow.
+        \code{--film\_every\_layer 1} adds one FiLM before each encoder block as well (seven in
+        total), so the \emph{depth} of the network can respond to $\cv$ and not only its input; all
+        are zero-initialised.
+\end{itemize}
+
+\paragraph{\new Standardisation of $\cv$ (\code{standardiser}).} Before the MLP sees it, $\cv$ is
+mapped to mean $0$ and spread $1$ using the run's own system table. A component the mode holds
+fixed has zero spread, is given scale $1$, and so maps to the constant $0$: it drops out and the
+FiLM bias absorbs it. This is what lets all five components be passed unconditionally without a
+$U/t = 8$ swamping a $V/t = -0.25$.
+
+\medskip
+\noindent\fbox{\begin{minipage}{0.96\textwidth}\small
+\textbf{Consequence worth knowing.} $\mu$ and $\sigma$ are computed from \code{coupling\_table} at
+construction and baked into the model. Resuming a checkpoint with a \emph{different} system list
+silently redefines every conditioning vector. The system list must match the one the checkpoint was
+trained with.
+\end{minipage}}
+
+\section{Change 3: the trunk is re-parented, so checkpoints are not interchangeable}
+\label{sec:paths}
+
+To get a FiLM between the embedding and the blocks, \code{ConditionedTrunk} replaces the baseline's
+\code{multiband\_transformer}: it owns the embedding, the list of \code{EncoderBlock}s, the FiLMs
+and the output LayerNorm directly, instead of delegating the blocks to an \code{Encoder} module.
+The blocks themselves are the same class with the same arguments --- but their parameter
+\emph{paths} change:
+
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+leaves & baseline path & fNQS path \\
+\midrule
+$84$ encoder leaves & \code{trunk/encoder/layers\_$i$/...} & \code{trunk/layers\_$i$/...} \\
+$4$ FiLM leaves     & ---                                   & \code{trunk/films\_0/...} \\
+$5$ others (embedding, out LN, head) & \multicolumn{2}{l}{identical paths, identical shapes} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent Every shared leaf has the same shape in both models, so the two networks are the same
+object up to the one insertion --- but a single-system \code{NQS} checkpoint will \emph{not} load
+into an fNQS model without renaming those $84$ keys, and nothing in the code does that today.
+Transfer from a converged single-system run is therefore not currently available; fNQS runs start
+from scratch or resume their own checkpoints.
+
+\section{Change 4: what is deliberately \emph{not} conditioned}
+\label{sec:shared}
+
+The pairing head is untouched and sees no $\cv$. Its bare pair orbital --- the geminal $W$, the
+decay $\alpha$, and the optional $d$-wave prior $\Delta_d$ --- stays system-independent, while the
+trunk features $u_i, v_j$ entering
+\begin{equation}
+  A_{ij} = \sum_k u_i[k]\,v_j[k]\;W[k,\rv_{ij}]\,\mathrm{decay}(\rv_{ij})
+           \;\;\big(+\,\Delta_d\,\mathrm{sym}(f^d)_{ij}\big),
+  \qquad \log\psi = \log\det A,
+\end{equation}
+are what the couplings modulate. In other words: \textbf{the backflow is conditioned, the reference
+state is not.}
+
+This follows \code{tachys.lattice.ansatz.rbm\_foundation}, where the Slater orbitals stay
+system-independent and only the backflow is conditioned. The argument: the pair orbital is what the
+state \emph{is}; the backflow is how the correlations of a particular $(U, V, t')$ reshape it. A
+conditioned geminal would let the network satisfy each new system by rewriting its own reference
+state, and the shared part --- the thing a foundation run exists to transfer --- would be empty.
+
+Also unchanged, and listed because one might expect a foundation model to touch them: the tokens
+(one per spin-orbital), the embedding, the displacement-kernel attention and its FFT mixing, the
+mixed float32/float64 precision, the \code{BondExchange} sampler, and \code{MARCH} as the
+optimizer.
+
+\section{Changes outside the network}
+
+Three things the conditioning forces on the rest of the run; they are documented in
+\code{fNQS/README.md} and noted here only because they are part of the same design.
+
+\begin{itemize}[leftmargin=1.6em]
+  \item \textbf{A fixed-template Hamiltonian.} \code{combine\_systems} stitches one operator per
+        system into one whose coupling carries a column per walker, and it requires identical tree
+        structure. So \code{hamiltonian.hubbard\_square\_pbc} emits \emph{every} term whatever its
+        amplitude, unlike \code{NQS/run\_nqs.py}, which drops zero-amplitude terms. Diagonal zeros
+        ($U$, $V$, $\Vd$) are cheap; the off-diagonal ones ($t'$, $t_n$) are not.
+  \item \textbf{Per-system centring, but not per-system sampling.} tachys' optimizers centre
+        $E_{\mathrm{loc}}$ per system for a \code{FoundationState}, so the gradient is not polluted
+        by the spread of energies \emph{between} systems. The sampling is \emph{not} reweighted, so
+        a system with a much larger energy scale still dominates the loss --- which is why a sweep
+        is kept inside one phase, and why $V$ and $\Vd$ get a foundation model each.
+  \item \textbf{A new convergence diagnostic.} The batch-wide $\mathrm{Var}(E)/N$ never goes to
+        zero however converged the run is, because it also carries the between-system spread. The
+        per-system \code{V\{i\}} from \code{PerSystemEnergy} replaces it.
+\end{itemize}
+
+\section{What the change costs}
+
+\begin{center}\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & parameters & vs baseline \\
+\midrule
+baseline \code{spin\_token\_sbp} ($\dmodel = 64$, $16$ heads, $6$ layers, $L=8$) & $279\,425$ & --- \\
+\new\;$+$ one FiLM ($5 \to 64 \to 128$) & $288\,129$ & $+8\,704$ \quad$(+3.1\%)$ \\
+\new\;$+$ seven FiLMs (\code{--film\_every\_layer 1}) & $340\,353$ & $+60\,928$ \quad$(+21.8\%)$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\noindent The conditioning is $3\%$ of the network; the trunk it modulates is $95\%$. The
+parameter count does not grow with $n_{\mathrm{sys}}$ --- that is the point --- but the
+\emph{batch} does, which is the real cost of a foundation run and is where the GPU budget goes.
+
+\section{Checking the two claims}
+\label{sec:repro}
+
+\begin{quote}\footnotesize\ttfamily
+\# in fNQS/, with the tachys venv\\
+import numpy as np, jax, jax.numpy as jnp\\
+from tachys.lattice.lattice\_database import square\\
+from tachys.lattice.fermions.fermion\_state import init\_config\_spinful\\
+from tachys.lattice.foundation.foundation\_state import FermionFoundationState\\
+from hamiltonian import build\_systems\\
+from foundation\_sbp import foundation\_spin\_token\_sbp\\[2pt]
+L, Ne = 8, 56\\
+table = np.stack([s.couplings for s in build\_systems("Vd", ([-1.0, -0.5],))])\\
+lattice = square(shape=(L, L))\\
+occ, *\_ = init\_config\_spinful(key=jax.random.key(0), Ne=Ne, Ns=L * L, N\_mc=4)\\
+def st(row):\\
+\hphantom{xx}return FermionFoundationState(\\
+\hphantom{xxxxxx}occupations=occ, lattice=lattice, Ne=Ne, n\_systems=1,\\
+\hphantom{xxxxxx}system\_couplings=jnp.broadcast\_to(jnp.asarray(row), (4, 5)),\\
+\hphantom{xxxxxx}system\_ids=jnp.zeros(4, int))\\[2pt]
+model = foundation\_spin\_token\_sbp(\\
+\hphantom{xxxxxx}lattice, Ne, num\_layers=6, d\_model=64, num\_heads=16,\\
+\hphantom{xxxxxx}coupling\_table=table, dtype=jnp.float32, param\_dtype=jnp.float64)\\
+p = model.init(jax.random.key(1), jax.tree.map(lambda x: x[:1], st(table[0])))\\[4pt]
+\# the cost of the change: 288129, against 279425 for spin\_token\_sbp\\
+print(sum(x.size for x in jax.tree.leaves(p)))\\[2pt]
+\# the zero-init claim: 0.0\\
+print(abs(model.apply(p, st(table[0])) - model.apply(p, st(table[-1]))).max())
+\end{quote}
+
+\noindent The first line is the cost of the change; the second is the zero-init claim of
+\S\ref{sec:film} --- at initialisation the conditioning does nothing at all.
+
+\vspace{0.4cm}
+\noindent\rule{\textwidth}{0.4pt}
+\par\vspace{0.1cm}
+\small\noindent Build: \code{module load texlive \&\& pdflatex fnqs\_architecture.tex}.
+
+\end{document}
