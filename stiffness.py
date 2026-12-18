@@ -57,6 +57,20 @@ sweep?).  Each skips itself with a printed line where the files are not there.
     python stiffness.py --figures current_full fit stiffness   # the three current_full pages
     python stiffness.py --run 'fNQS_flux_*tn-0.5*'     # a selection
     python stiffness.py --states ../fNQS_k/states --results ../fNQS_k/results
+
+Rectangles, and twists along y
+------------------------------
+A run on an Lx x Ly torus (``run_fnqs.py --Lx --Ly``) twists x and y in one batch
+(``--flux_axes xy``): the x cut (theta, 0) and the y cut (0, theta).  Every run is
+read once per axis that has a cut of at least three twists through theta = 0, and
+each axis is a row of its own -- its own E(theta_a), its own current component
+dE/dtheta_a (slot a of the ``current``/``current_full`` files), its own fit and
+
+    rho_s^a = (L_a^2 / N) d2E/dtheta_a^2,     N = Lx Ly,
+
+against the U = 0 band's own curvature along that axis.  On a square x-only run this
+is exactly the single row it always was.  A run read along both axes is drawn in one
+colour per run, the y row darker, and labelled by axis.  ``--axis`` picks one.
 """
 import argparse
 import fnmatch
@@ -77,6 +91,38 @@ from plotstyle import (AFQMC_C, CATEGORICAL, GRID, INK, INK_MUTED, MARKERS, REF_
                        SURFACE, legend, style)
 sys.path.append(str(HERE.parent / "NQS"))   # append: NQS/ must not shadow fNQS/ modules
 from plot_nqs import obs_path
+
+sys.path.insert(0, str(HERE))
+from hamiltonian import lattice_dims, lattice_name
+
+#: an axis index as it is named in labels
+AXIS_NAMES = ("x", "y")
+
+
+def dims_of(manifest):
+    """(Lx, Ly) of a run: the manifest's Lx/Ly, or its L for a square run written before
+    rectangles existed"""
+    if manifest.get("Lx") is not None and manifest.get("Ly") is not None:
+        return int(manifest["Lx"]), int(manifest["Ly"])
+    return lattice_dims(manifest["L"])
+
+
+def axis_of(manifest):
+    """which twist axis a row of `found` reads: 0 (x) or 1 (y).  Set by `collect` on its
+    per-row copy of the manifest; a manifest straight from disk reads as x"""
+    return int(manifest.get("_axis", 0))
+
+
+def _on_axis(entry, axis):
+    """the charge twist of manifest entry `entry` along `axis`, or None if it is off
+    that cut (its other charge component is nonzero).
+
+    The spin twist is not looked at: a flux run's twists all share one spin flux
+    (the README's rectangle plan puts the charge window about a fixed theta_s), so it
+    does not separate the cuts."""
+    tx, ty = float(entry.get("theta_x", 0.0)), float(entry.get("theta_y", 0.0))
+    along, across = (tx, ty) if axis == 0 else (ty, tx)
+    return along if across == 0.0 else None
 
 
 def measured(results, stem, name):
@@ -114,6 +160,10 @@ def build_args():
     p.add_argument("--run", default="*flux*", metavar="PATTERN",
                    help="which twisted runs to read (default: every flux run). A coupling "
                         "sweep that happens to match is skipped, not read")
+    p.add_argument("--axis", choices=("x", "y", "both"), default="both",
+                   help="which twist axis to fit: each run is read once per axis that has "
+                        "a cut of >= 3 twists through theta = 0 (default: both, which on an "
+                        "x-only run is x alone)")
     p.add_argument("--quartic", action=argparse.BooleanOptionalAction, default=True,
                    help="include a theta^4 term when there are enough twists (default: on)")
     p.add_argument("--figures", nargs="+", choices=list(FIGURES),
@@ -136,8 +186,11 @@ def build_args():
     return p
 
 
-def read_run(run_dir, args):
-    """(manifest, theta, E, err) of one twisted run, ordered by theta.
+def read_run(run_dir, args, axis=0):
+    """(manifest, theta, E, err) of one twisted run along `axis`, ordered by theta.
+
+    Only the twists on that axis' cut through the origin are read -- theta_y = 0 for
+    x, theta_x = 0 for y -- and theta is the twist along it, in units of pi.
 
     The energies are the *measured* ones, ``results/energy_meas_<stem>.npy``, so a
     point here is the point that run's page shows.  Those carry ``Var(E_loc)`` and the chain count, hence a real error bar,
@@ -145,9 +198,13 @@ def read_run(run_dir, args):
     unless ``--curve`` asks for the training-curve tail instead.
     """
     manifest = json.loads((run_dir / "foundation.json").read_text())
-    N = int(manifest["L"]) ** 2
+    Lx, Ly = dims_of(manifest)
+    N = Lx * Ly
     rows = []
     for entry in manifest["systems"]:
+        th = _on_axis(entry, axis)
+        if th is None:
+            continue
         got = measured(args.results, entry["stem"], "energy_meas")
         if got is not None:
             # (E/N, Var(E_loc)/N, N_mc, ...) as plot_fnqs_k reads it
@@ -160,7 +217,7 @@ def read_run(run_dir, args):
         else:
             continue
         # per site in the files, total here: the curvature formulas are extensive
-        rows.append((float(entry["theta_x"]), e * N, err * N))
+        rows.append((th, e * N, err * N))
     if not rows:
         return manifest, None, None, None
     rows.sort()
@@ -202,20 +259,24 @@ def fit(theta, E, err, quartic=True):
     return out
 
 
-def read_current(run_dir, args):
-    """(theta, J_x, error) of one run, from ``results/current_<stem>.npy``.
+def read_current(run_dir, args, axis=0):
+    """(theta_a, J_a, error) of one run along `axis`, from ``results/current_<stem>.npy``.
 
-    ``observables_k.calculate_current`` saves ``dE/dtheta`` for the whole lattice,
-    per radian -- exactly the first derivative whose slope is wanted here.
+    ``observables_twist.calculate_current`` saves ``[J_x, J_y, var_x, var_y, N_mc]``,
+    ``dE/dtheta`` for the whole lattice, per radian -- exactly the first derivative
+    whose slope is wanted here.  Axis a reads slot a on the cut theta_other = 0.
     """
     manifest = json.loads((run_dir / "foundation.json").read_text())
     rows = []
     for entry in manifest["systems"]:
+        th = _on_axis(entry, axis)
+        if th is None:
+            continue
         got = measured(args.results, entry["stem"], "current")
         if got is None:
             continue
-        rows.append((float(entry["theta_x"]), float(got[0]),
-                     float(np.sqrt(max(float(got[2]), 0.0) / float(got[4])))))
+        rows.append((th, float(got[axis]),
+                     float(np.sqrt(max(float(got[2 + axis]), 0.0) / float(got[4])))))
     if len(rows) < 2:
         return None, None, None
     rows.sort()
@@ -254,8 +315,8 @@ def fit_current(theta, J, err, cubic=True):
                                   / dof)}
 
 
-def read_current_full(run_dir, args):
-    """the full ``dE/dtheta`` of one run, the two contributions kept apart, or None.
+def read_current_full(run_dir, args, axis=0):
+    """the full ``dE/dtheta_axis`` of one run, the two contributions kept apart, or None.
 
     ``observables_twist.calculate_current_full`` saves, per twist,
 
@@ -278,13 +339,16 @@ def read_current_full(run_dir, args):
     manifest = json.loads((run_dir / "foundation.json").read_text())
     rows = []
     for entry in manifest["systems"]:
+        th = _on_axis(entry, axis)
+        if th is None:
+            continue
         got = measured(args.results, entry["stem"], "current_full")
         if got is None:
             continue
         n_mc = float(got[10])
-        e_hf = float(np.sqrt(max(float(got[4]), 0.0) / n_mc))
-        e_r = float(np.sqrt(max(float(got[6]), 0.0) / n_mc))
-        rows.append((float(entry["theta_x"]), float(got[0]), e_hf, float(got[2]), e_r))
+        e_hf = float(np.sqrt(max(float(got[4 + axis]), 0.0) / n_mc))
+        e_r = float(np.sqrt(max(float(got[6 + axis]), 0.0) / n_mc))
+        rows.append((th, float(got[axis]), e_hf, float(got[2 + axis]), e_r))
     if len(rows) < 2:
         return None
     rows.sort()
@@ -293,8 +357,12 @@ def read_current_full(run_dir, args):
             "J": J_hf + R, "J_err": np.hypot(e_hf, e_R)}
 
 
-def free_stiffness(L, Ne, t, tprime=0.0, tol=1e-9):
-    """``(rho_s, closed)`` of the U = 0, t_n = 0 band at this size and filling.
+def free_stiffness(L, Ne, t, tprime=0.0, tol=1e-9, axis=0, theta_s=(0.0, 0.0)):
+    """``(rho_s, closed)`` of the U = 0, t_n = 0 band at this size and filling, along `axis`.
+
+    ``L`` is an int (L x L) or ``(Lx, Ly)``.  ``theta_s`` (units of pi) is the spin twist the
+    charge window sits on: ``(1, 1)`` for a ``--spin_apbc`` run, whose up band is
+    eps(k - pi/L) and down band its mirror image, so both give the same curvature sum.
 
     The honest reference for a measured stiffness: the *same* lattice, the same
     particle number and the same (t, t'), with the interactions switched off, so
@@ -309,9 +377,10 @@ def free_stiffness(L, Ne, t, tprime=0.0, tol=1e-9):
     At a closed shell the occupied set does not move under a small twist, so the
     curvature is exactly the sum of the band's own curvatures over the occupied k,
 
-        d2E/dtheta2 = (2/L^2) sum_occ [ 2t cos k_x + 4t' cos k_x cos k_y ]
+        d2E/dtheta_a^2 = (2/L_a^2) sum_occ [ 2t cos k_a + 4t' cos k_x cos k_y ]
 
-    (the 2 is the spin sum, the 1/L^2 the chain rule of k_x -> k_x + theta/L).
+    (the 2 is the spin sum, the 1/L_a^2 the chain rule of k_a -> k_a + theta_a/L_a),
+    so rho_s^a = (L_a^2/N) d2E/dtheta_a^2 = (2/N) sum_occ [...].
 
     ``closed`` is False, and the stiffness ``nan``, when a level sits at the Fermi
     energy: an open shell has no free curvature to compare against, because the
@@ -319,27 +388,40 @@ def free_stiffness(L, Ne, t, tprime=0.0, tol=1e-9):
     splitting closes.  That is a property of the filling, not a failure -- Ne = 62
     on an 8 x 8 is such a case, where Ne = 50 is closed with a 0.586 t gap.
     """
+    Lx, Ly = lattice_dims(L)
+    N = Lx * Ly
     m = Ne // 2
-    if 2 * m != Ne or not 0 < m < L * L:
+    if 2 * m != Ne or not 0 < m < N:
         return float("nan"), False
-    k = np.arange(L) * 2.0 * np.pi / L
-    kx, ky = np.meshgrid(k, k, indexing="ij")
+    kx, ky = np.meshgrid(np.arange(Lx) * 2.0 * np.pi / Lx, np.arange(Ly) * 2.0 * np.pi / Ly,
+                         indexing="ij")
+    if any(theta_s):
+        # the up species' grid, shifted by its bond flux; the periodic case is untouched
+        kx, ky = kx - np.pi * theta_s[0] / Lx, ky - np.pi * theta_s[1] / Ly
     band = (-2.0 * t * (np.cos(kx) + np.cos(ky))
             - 4.0 * tprime * np.cos(kx) * np.cos(ky)).ravel()
-    curv = (2.0 * t * np.cos(kx) + 4.0 * tprime * np.cos(kx) * np.cos(ky)).ravel()
+    k_axis = (kx, ky)[axis]
+    curv = (2.0 * t * np.cos(k_axis) + 4.0 * tprime * np.cos(kx) * np.cos(ky)).ravel()
     order = np.argsort(band)
     if band[order[m]] - band[order[m - 1]] <= tol:
         return float("nan"), False
-    d2E = 2.0 * curv[order[:m]].sum() / L ** 2
-    # the same reduction rho_s = L^2 (d2E/dtheta2) / N that `stiffness` applies
-    return float(d2E * L ** 2 / (L * L)), True
+    L_a = (Lx, Ly)[axis]
+    d2E = 2.0 * curv[order[:m]].sum() / L_a ** 2
+    # the same reduction rho_s = L_a^2 (d2E/dtheta_a^2) / N that `stiffness` applies
+    return float(d2E * L_a ** 2 / N), True
 
 
 def stiffness(manifest, f):
-    """the stiffness and mass numbers of one fitted run"""
-    L = int(manifest["L"])
+    """the stiffness and mass numbers of one fitted run, along the row's own axis
+
+    ``rho_s = L_a^2 D_theta`` with ``L_a`` the side the twist winds around: L on a
+    square, Lx for an x twist and Ly for a y twist on a rectangle.  ``"L"`` in the
+    result is that side; ``"N"`` is the number of sites, the per-site divisor."""
+    Lx, Ly = dims_of(manifest)
+    axis = axis_of(manifest)
+    L = (Lx, Ly)[axis]
     Ne = int(manifest["Ne"])
-    N = L * L
+    N = Lx * Ly
     system = manifest.get("system", {})
     t = float(system.get("t", manifest.get("bare_t", 1.0)))
     tprime = float(system.get("tprime", 0.0))
@@ -348,13 +430,17 @@ def stiffness(manifest, f):
     D_theta, D_theta_err = f["d2E"] / N, f["d2E_err"] / N
     rho, rho_err = D_theta * L * L, D_theta_err * L * L
     # the U = 0 band at this filling, which is what the state is a fraction of
-    free, closed = free_stiffness(L, Ne, t, tprime)
+    # a --spin_apbc run's window sits on the spin twist theta_s, so its band does too
+    theta_s = tuple(manifest.get("theta_s", (0.0, 0.0))) if manifest.get("spin_apbc") \
+        else (0.0, 0.0)
+    free, closed = free_stiffness((Lx, Ly), Ne, t, tprime, axis=axis, theta_s=theta_s)
     # a t_n run's carriers do not hop with t but with t_eff = t + t_n <n>, the
     # mean-field hopping of Jiang/Scalapino/White's downfolding, so its band
     # reference is that band.  Reported beside the bare one, never instead of it:
     # which of the two a number should be read against is a physics question
     t_eff = t + tn * n
-    free_eff, closed_eff = (free_stiffness(L, Ne, t_eff, tprime) if tn
+    free_eff, closed_eff = (free_stiffness((Lx, Ly), Ne, t_eff, tprime, axis=axis,
+                                           theta_s=theta_s) if tn
                             else (free, closed))
     # the *other* mean-field hopping in use here: t + t_n at n = 1, which is the
     # convention the U/t rescaling of a t_n sweep is built on (it holds U/(t + t_n)
@@ -362,9 +448,11 @@ def stiffness(manifest, f):
     # dimensionless model only in these units).  Quoted beside the n-dependent one
     # because a number compared across a sweep must use the sweep's own scale
     t_eff1 = t + tn
-    free_eff1, closed_eff1 = (free_stiffness(L, Ne, t_eff1, tprime) if tn
+    free_eff1, closed_eff1 = (free_stiffness((Lx, Ly), Ne, t_eff1, tprime, axis=axis,
+                                             theta_s=theta_s) if tn
                               else (free, closed))
-    return {"L": L, "Ne": Ne, "n": n, "t": t, "tn": tn, "t_eff": t_eff,
+    return {"L": L, "Lx": Lx, "Ly": Ly, "N": N, "axis": axis,
+            "Ne": Ne, "n": n, "t": t, "tn": tn, "t_eff": t_eff,
             "t_eff1": t_eff1,
             "D_theta": D_theta, "D_theta_err": D_theta_err,
             "rho_s": rho, "rho_s_err": rho_err,
@@ -436,7 +524,38 @@ def family_of(manifest):
     return fam, tp + tn
 
 
+def _runs_once(found):
+    """`found` with each run's first row only, and for every row the index of that row:
+    the colours are chosen per *run*, then shared by its x and y rows"""
+    first, index = {}, []
+    for row in found:
+        key = str(row[0])
+        first.setdefault(key, len(first))
+        index.append(first[key])
+    unique = [None] * len(first)
+    for row in found:
+        unique[first[str(row[0])]] = unique[first[str(row[0])]] or row
+    return unique, index
+
+
+def _per_axis(colours_of_runs, found):
+    """one colour per row: its run's colour, darkened on the y row of a run that has
+    both, so the two cuts of one run read as a pair and still apart"""
+    unique, index = _runs_once(found)
+    paired = {str(r[0]) for r in found if axis_of(r[1]) == 0} & \
+             {str(r[0]) for r in found if axis_of(r[1]) == 1}
+    return [_shade(colours_of_runs[index[k]], -0.45)
+            if axis_of(row[1]) == 1 and str(row[0]) in paired else colours_of_runs[index[k]]
+            for k, row in enumerate(found)]
+
+
 def run_colours(found):
+    """one colour per row: `_run_colours` per run, the y row of a run darker"""
+    unique, _ = _runs_once(found)
+    return _per_axis(_run_colours(unique), found)
+
+
+def _run_colours(found):
     """one colour per run: a hue per family, a shade per value within it.
 
     `cat_colors` gives six unrelated hues, which says nothing about the runs: on this
@@ -460,7 +579,20 @@ def run_colours(found):
 def label_of(manifest):
     s = manifest.get("system", {})
     bits = [f"$t'={s.get('tprime', 0.0):g}$", f"$t_n={s.get('tn', 0.0):g}$"]
-    return ", ".join(bits) + f"   [$U={s.get('U', 0):g}$, $t={s.get('t', 1):g}$]"
+    label = ", ".join(bits) + f"   [$U={s.get('U', 0):g}$, $t={s.get('t', 1):g}$]"
+    Lx, Ly = dims_of(manifest)
+    if Lx != Ly:
+        label = rf"${Lx}\times{Ly}$, " + label
+    # the axis is named on a rectangle, and wherever the run twisted anything but x
+    if Lx != Ly or manifest.get("flux_axes", "x") != "x" or axis_of(manifest):
+        label += rf"   $\theta_{AXIS_NAMES[axis_of(manifest)]}$"
+    return label
+
+
+def theta_symbol(found):
+    """'x', 'y' or 'a' (either): the subscript the shared theta axis of a page is labelled with"""
+    axes = {axis_of(row[1]) for row in found}
+    return AXIS_NAMES[axes.pop()] if len(axes) == 1 else "a"
 
 
 def collect(args):
@@ -475,21 +607,33 @@ def collect(args):
     if not runs:
         raise SystemExit(f"no twisted run in {args.states} matches {args.run!r}")
 
+    wanted_axes = {"x": (0,), "y": (1,), "both": (0, 1)}[getattr(args, "axis", "both")]
     found = []
-    for run_dir in runs:
+    for run_dir, axis in ((r, a) for r in runs for a in wanted_axes):
         # the mode first: the glob also reaches the coupling sweeps, whose manifests
         # have no twists and no L, so read_run would raise on them
-        mode = json.loads((run_dir / "foundation.json").read_text()).get("mode")
-        if mode != "flux":
+        on_disk = json.loads((run_dir / "foundation.json").read_text())
+        if on_disk.get("mode") != "flux":
             continue
-        manifest, theta, E, err = read_run(run_dir, args)
+        cut = [e for e in on_disk["systems"] if _on_axis(e, axis) is not None]
+        if len({_on_axis(e, axis) for e in cut}) < 3:
+            # a run with no cut along this axis (every x-only run, along y) is not a
+            # run that failed; say nothing unless it was the axis asked for
+            if len(wanted_axes) == 1:
+                print(f"  {run_dir.name}: no twist cut along {AXIS_NAMES[axis]} -- skipped")
+            continue
+        manifest, theta, E, err = read_run(run_dir, args, axis)
+        # the row's own copy, carrying its axis: everything downstream (stiffness,
+        # labels, colours) reads the axis from here
+        manifest = dict(manifest, _axis=axis)
         if theta is None or theta.size < 3:
-            print(f"  {run_dir.name}: {0 if theta is None else theta.size} measured twist(s), "
+            print(f"  {run_dir.name} [{AXIS_NAMES[axis]}]: "
+                  f"{0 if theta is None else theta.size} measured twist(s), "
                   "a curvature needs 3 -- skipped")
             continue
         f_E = fit(theta, E, err, quartic=args.quartic)
-        th_j, J, J_err = read_current(run_dir, args)
-        full = read_current_full(run_dir, args)
+        th_j, J, J_err = read_current(run_dir, args, axis)
+        full = read_current_full(run_dir, args, axis)
         if full is not None:
             # the same fit three times: the full derivative (the estimator), the
             # Hellmann-Feynman part alone (the comparison) and the response alone,
@@ -519,13 +663,14 @@ def collect(args):
     # ... and within one family by |U|, so a U sweep reads 2, 3, 4, ... and not in the
     # directory names' string order (-10, -12, -2, ...)
     found.sort(key=lambda row: (FAMILY_ORDER[family_of(row[1])[0]], family_of(row[1])[1],
-                                abs(float(row[1].get("system", {}).get("U", 0.0)))))
+                                abs(float(row[1].get("system", {}).get("U", 0.0))),
+                                str(row[0]), axis_of(row[1])))
     # one sweep of one coupling (every run the same family, the coupling varying) is
     # coloured as shades of one hue along that coupling, not from the palette, so any
     # number of its runs can share a figure -- the L = 8 U sweep has seven (2026-12-16)
     one_sweep = (len({family_of(row[1])[0] for row in found}) == 1
                  and np.ptp(swept_axis(found)[0]) > 0)
-    if len(found) > len(CATEGORICAL) and not one_sweep:
+    if len({str(row[0]) for row in found}) > len(CATEGORICAL) and not one_sweep:
         # one axes, one colour per run: past the palette there is no honest way to tell
         # the curves apart.  SystemExit rather than ValueError so that a summary bundle
         # skips the page with this sentence instead of dying on it
@@ -537,7 +682,8 @@ def collect(args):
 
 #: the formulas the table and the current figure are read with, stated on the figure
 #: itself so that a page of a summary PDF carries its own definitions
-FORMULAS = (r"$\rho_s = (L^2/N)\,\mathrm{d}^2E/\mathrm{d}\theta^2$, "
+FORMULAS = (r"$\rho_s = (L_a^2/N)\,\mathrm{d}^2E/\mathrm{d}\theta_a^2$ ($L_a$: the side "
+            r"the twist winds around), "
             r"measured as $\mathrm{d}J/\mathrm{d}\theta$ with "
             r"$J(\theta) = \langle \mathrm{d}H/\mathrm{d}\theta \rangle$"
             "\n"
@@ -689,16 +835,16 @@ def energy_panel(ax, found, colours):
     for k, (run_dir, manifest, theta, E, err, f, s, f_E, f_J, th_j, J, J_err,
             full) in enumerate(found):
         E0 = f_E["E0"]
-        ax.errorbar(theta, (E - E0) / s["L"] ** 2, yerr=err / s["L"] ** 2,
+        ax.errorbar(theta, (E - E0) / s["N"], yerr=err / s["N"],
                     color=colours[k], ls="none", marker=MARKERS[k % len(MARKERS)],
                     ms=6, capsize=3, label=label_of(manifest))
         grid = np.linspace(theta.min(), theta.max(), 200)
         A = np.stack([(np.pi * grid) ** p for p in f_E["powers"]], axis=1)
-        ax.plot(grid, (A @ f_E["coef"] - E0) / s["L"] ** 2, color=colours[k], lw=1.5, alpha=0.8)
+        ax.plot(grid, (A @ f_E["coef"] - E0) / s["N"], color=colours[k], lw=1.5, alpha=0.8)
 
     ax.axhline(0.0, color=GRID, lw=1.0)
     ax.axvline(0.0, color=GRID, lw=1.0)
-    ax.set_xlabel(r"$\theta_x/\pi$")
+    ax.set_xlabel(rf"$\theta_{theta_symbol(found)}/\pi$")
     ax.set_ylabel(r"$[E(\theta) - E(0)]\,/\,N$   $[t]$")
     legend(ax)
     style(ax)
@@ -737,7 +883,7 @@ def current_panel(ax, have, colours, scale=None, unit=r"$[t]$"):
     for k, row in enumerate(have):
         manifest, f_J, theta, J, J_err = row[1], row[8], row[9], row[10], row[11]
         s = stiffness(manifest, f_J)
-        norm = s["L"] ** 2 * scale[k]
+        norm = s["N"] * scale[k]
         ax.errorbar(theta, J / norm, yerr=J_err / norm, color=colours[k], ls="none",
                     marker=MARKERS[k % len(MARKERS)], ms=6, capsize=3,
                     label=f"{label_of(manifest)}" + "\n"
@@ -749,8 +895,9 @@ def current_panel(ax, have, colours, scale=None, unit=r"$[t]$"):
         ax.plot(grid, (A @ f_J["coef"]) / norm, color=colours[k], lw=1.5, alpha=0.8)
     ax.axhline(0.0, color=GRID, lw=1.0)
     ax.axvline(0.0, color=GRID, lw=1.0)
-    ax.set_xlabel(r"$\theta_x/\pi$")
-    ax.set_ylabel(r"$\langle \mathrm{d}H/\mathrm{d}\theta_x \rangle \,/\, N$   " + unit)
+    a = theta_symbol(have)
+    ax.set_xlabel(rf"$\theta_{a}/\pi$")
+    ax.set_ylabel(rf"$\langle \mathrm{{d}}H/\mathrm{{d}}\theta_{a} \rangle \,/\, N$   " + unit)
     legend(ax)
     style(ax)
     return ax
@@ -842,8 +989,9 @@ def current_figure(found):
 
 
 def per_site(row):
-    """N = L^2 of a run: the divisor that turns a lattice current into a density"""
-    return float(int(row[1]["L"]) ** 2)
+    """N = Lx Ly of a run: the divisor that turns a lattice current into a density"""
+    Lx, Ly = dims_of(row[1])
+    return float(Lx * Ly)
 
 
 #: which system parameter a set of runs sweeps, and how its axis is labelled.  The
@@ -868,10 +1016,18 @@ def swept_axis(found):
             if key == "U" and values.max() <= 0.0:
                 return np.abs(values), r"$|U|/t$"
             return values, label
-    return np.arange(len(found), dtype=float), "run"
+    # numbered by run, not by row: the x and y rows of one run sit at one position
+    return np.asarray(_runs_once(found)[1], dtype=float), "run"
 
 
 def page_colours(found):
+    """one colour per row on the three pages below: `_page_colours` per run, and the
+    y row of a run that has both axes in a darker shade of its x row's colour."""
+    unique, _ = _runs_once(found)
+    return _per_axis(_page_colours(unique), found)
+
+
+def _page_colours(found):
     """one colour per run on the three pages below.
 
     ``run_colours`` separates runs by *which* parameter is switched on.  That is the
@@ -881,7 +1037,7 @@ def page_colours(found):
     runs, shade the family's hue along the swept axis instead -- light to dark as the
     coupling grows, which reads as an ordering rather than as unrelated hues.
     """
-    base = run_colours(found)
+    base = _run_colours(found)
     if len(set(base)) == len(found):
         return base
     x, _ = swept_axis(found)
@@ -941,8 +1097,9 @@ def current_full_panel(ax, have, colours, ax_r=None):
         legend(axes)
         style(axes)
     # the panels share x, so the label belongs under the lower one only
-    (ax_r or ax).set_xlabel(r"$\theta_x/\pi$")
-    ax.set_ylabel(r"$\mathrm{d}E/\mathrm{d}\theta_x \,/\, N$   $[t]$")
+    a = theta_symbol(have)
+    (ax_r or ax).set_xlabel(rf"$\theta_{a}/\pi$")
+    ax.set_ylabel(rf"$\mathrm{{d}}E/\mathrm{{d}}\theta_{a} \,/\, N$   $[t]$")
     if ax_r is not None:
         ax_r.set_ylabel(r"$R \,/\, N$   $[t]$")
     return ax
@@ -1038,7 +1195,7 @@ def fit_panel(ax, have, colours, ax_res=None):
         legend(ax_res)
         style(ax_res)
     # shared x: one label, under whichever axes is the lower one
-    (ax_res or ax).set_xlabel(r"$\theta_x/\pi$")
+    (ax_res or ax).set_xlabel(rf"$\theta_{theta_symbol(have)}/\pi$")
     return ax
 
 
@@ -1088,30 +1245,41 @@ def stiffness_panel(ax, found, x, xlabel, key="rho_s", err_key="rho_s_err",
     interaction switched off and nothing else changed.  A reference that is nan (an
     open shell) is simply not drawn.
     """
-    for label, use_full, colour, marker in RHO_SERIES:
-        got = [(x[k], rho_of(row, use_full)) for k, row in enumerate(found)]
-        got = [(xv, s) for xv, s in got if s is not None and np.isfinite(s[key])]
-        if not got:
-            continue
-        xs = np.array([xv for xv, _ in got])
-        ys = np.array([s[key] for _, s in got])
-        es = np.array([s[err_key] for _, s in got])
-        order = np.argsort(xs)
-        ax.errorbar(xs[order], ys[order], yerr=es[order], color=colour, marker=marker,
-                    ms=6, capsize=3, lw=1.4,
-                    mfc=SURFACE if not use_full else colour, label=label)
-    if reference:
-        ref = []
-        for k, row in enumerate(found):
-            s = rho_of(row, True) or rho_of(row, False)
-            if s is not None and np.isfinite(s.get(reference, np.nan)):
-                ref.append((x[k], s[reference]))
-        if ref:
-            xs = np.array([xv for xv, _ in ref])
-            ys = np.array([yv for _, yv in ref])
+    # one series per estimator and per twist axis: rho_s^x and rho_s^y of a rectangle
+    # are different numbers and must not be joined into one line.  The y series is
+    # darker and dash-dotted; an x-only page draws exactly what it always did
+    axes_here = sorted({axis_of(row[1]) for row in found})
+    named = len(axes_here) > 1
+    for axis in axes_here:
+        rows = [(k, row) for k, row in enumerate(found) if axis_of(row[1]) == axis]
+        suffix = rf"  ($\theta_{AXIS_NAMES[axis]}$)" if named else ""
+        for label, use_full, colour, marker in RHO_SERIES:
+            got = [(x[k], rho_of(row, use_full)) for k, row in rows]
+            got = [(xv, s) for xv, s in got if s is not None and np.isfinite(s[key])]
+            if not got:
+                continue
+            xs = np.array([xv for xv, _ in got])
+            ys = np.array([s[key] for _, s in got])
+            es = np.array([s[err_key] for _, s in got])
             order = np.argsort(xs)
-            ax.plot(xs[order], ys[order], color=REF_C, lw=1.4, ls="--",
-                    label=r"$U = 0$ band, same $L$, $N_e$, $t$, $t'$")
+            c = _shade(colour, -0.45) if axis == 1 and named else colour
+            ax.errorbar(xs[order], ys[order], yerr=es[order], color=c,
+                        marker=marker if axis == 0 else MARKERS[2], ms=6, capsize=3, lw=1.4,
+                        ls="-" if axis == 0 else "-.",
+                        mfc=SURFACE if not use_full else c, label=label + suffix)
+        if reference:
+            ref = []
+            for k, row in rows:
+                s = rho_of(row, True) or rho_of(row, False)
+                if s is not None and np.isfinite(s.get(reference, np.nan)):
+                    ref.append((x[k], s[reference]))
+            if ref:
+                xs = np.array([xv for xv, _ in ref])
+                ys = np.array([yv for _, yv in ref])
+                order = np.argsort(xs)
+                ax.plot(xs[order], ys[order], color=REF_C, lw=1.4,
+                        ls="--" if axis == 0 else ":",
+                        label=r"$U = 0$ band, same $L$, $N_e$, $t$, $t'$" + suffix)
     ax.axhline(0.0, color=GRID, lw=1.0)
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel or r"$\rho_s$   $[t]$")
@@ -1191,9 +1359,11 @@ def report(found):
     print(f"\n{'=' * 92}")
     for (run_dir, manifest, theta, E, err, f, s, f_E, f_J, th_j, J, J_err,
          full) in found:
-        print(f"{run_dir.name}")
-        print(f"  {theta.size} twists, |theta| <= {np.abs(theta).max():g} pi,  "
-              f"L={s['L']}, Ne={s['Ne']} (n={s['n']:.4f}), t={s['t']:g}")
+        a = AXIS_NAMES[s["axis"]]
+        print(f"{run_dir.name}   [theta_{a}]")
+        print(f"  {theta.size} twists along {a}, |theta_{a}| <= {np.abs(theta).max():g} pi,  "
+              f"{s['Lx']}x{s['Ly']} (L_{a} = {s['L']}), Ne={s['Ne']} (n={s['n']:.4f}), "
+              f"t={s['t']:g}")
         print(f"  energy fit, powers {f_E['powers']},  chi2/dof = {f_E['chi2_per_dof']:.2f}")
         print(f"    linear term b = {f_E['b']:+.3e} +- {f_E['b_err']:.1e}  "
               + ("(zero within error, as time reversal requires)"
@@ -1261,14 +1431,14 @@ def report(found):
                   f"{s_F['rho_s_err']:.5f}   [t]   (HF alone: {s_H['rho_s']:+.5f} +- "
                   f"{s_H['rho_s_err']:.5f})")
         print(f"  d2E/dtheta2  = {f['d2E']:+.5f} +- {f['d2E_err']:.5f}   [t]")
-        print(f"  rho_s        = {s['rho_s']:+.5f} +- {s['rho_s_err']:.5f}   [t]  "
+        print(f"  rho_s^{a}      = {s['rho_s']:+.5f} +- {s['rho_s_err']:.5f}   [t]  "
               f"= {s['rho_over_t']:+.5f} t")
         if s["closed_shell"]:
             print(f"    U=0 band at this filling: {s['free']:.4f} t   "
                   f"({s['fraction']:+.3f} of it)")
         else:
             print(f"    U=0 band at this filling: undefined -- Ne = {s['Ne']} is an open "
-                  f"shell on the {s['L']}x{s['L']}, where the free curvature diverges")
+                  f"shell on the {s['Lx']}x{s['Ly']}, where the free curvature diverges")
         if s["tn"] and np.isfinite(s["free_eff"]):
             print(f"    the same band at the mean-field t_eff = t + t_n n = "
                   f"{s['t_eff']:.4f}: {s['free_eff']:.4f} t   ({s['fraction_eff']:+.3f} of it)"

@@ -22,9 +22,10 @@ Conventions follow HF.py / AFQMC.py / NQS/run_nqs.py exactly:
         +V   sum_<ij>    n_i n_j
         +V^d (sum_<ij>_x n_i n_j - sum_<ij>_y n_i n_j)
 
-each nearest-neighbour bond counted once, n_i the full density.  Site s = row * L
-+ col in tachys' order for ``square(shape=(L, L))``: col runs along a1 (x), row
-along a2 (y).
+each nearest-neighbour bond counted once, n_i the full density.  Site s = row * Lx
++ col in tachys' order for ``square(shape=(Lx, Ly))``: col runs along a1 (x, Lx
+sites), row along a2 (y, Ly sites).  Every builder takes the lattice as ``L``: an int
+for the L x L torus, or a pair ``(Lx, Ly)`` for a rectangle (``lattice_dims``).
 """
 import dataclasses
 import itertools
@@ -32,6 +33,35 @@ import itertools
 import numpy as np
 
 from tachys.lattice.fermions.fermion_operators import Cdn, Cdn_dag, Cup, Cup_dag, Ndn, Nup
+
+
+# --------------------------------------------------------------------------- #
+#  The lattice                                                                #
+# --------------------------------------------------------------------------- #
+def lattice_dims(L):
+    """``(Lx, Ly)`` of a lattice given as an int (L x L) or as a pair (Lx, Ly).
+
+    One spelling for both shapes, so that every square-lattice call site written
+    before rectangles existed -- ``hubbard_square_pbc(8, s)`` -- still means what it
+    meant, and a rectangle is simply ``hubbard_square_pbc((8, 10), s)``.
+    """
+    if isinstance(L, (tuple, list, np.ndarray)):
+        if len(L) != 2:
+            raise ValueError(f"a lattice is L or (Lx, Ly), got {L!r}")
+        Lx, Ly = (int(v) for v in L)
+    else:
+        Lx = Ly = int(L)
+    if Lx < 1 or Ly < 1:
+        raise ValueError(f"lattice sides must be positive, got {Lx} x {Ly}")
+    return Lx, Ly
+
+
+def lattice_name(L):
+    """The size part of every file and directory name: ``L8`` for 8 x 8, ``L8x10`` for 8 x 10.
+
+    A square lattice keeps the name it always had, so no existing run is renamed."""
+    Lx, Ly = lattice_dims(L)
+    return f"L{Lx}" if Lx == Ly else f"L{Lx}x{Ly}"
 
 
 # --------------------------------------------------------------------------- #
@@ -278,7 +308,7 @@ def _checked_terms(terms, system):
 
 
 def hubbard_square_pbc(L, system, terms=None):
-    """``system``'s Hamiltonian on an L x L square lattice with PBC.
+    """``system``'s Hamiltonian on an L x L (or, with ``L = (Lx, Ly)``, Lx x Ly) torus.
 
     Every term of the *template* is emitted whatever its amplitude, so that the
     operators of two different systems have identical tree structure and
@@ -294,15 +324,16 @@ def hubbard_square_pbc(L, system, terms=None):
     """
     s = system
     terms = _checked_terms(required_terms([s]) if terms is None else terms, s)
+    Lx, Ly = lattice_dims(L)
     H = None
 
     def add(term):
         nonlocal H
         H = term if H is None else H + term
 
-    for row in range(L):
-        for col in range(L):
-            i = row * L + col
+    for row in range(Ly):
+        for col in range(Lx):
+            i = row * Lx + col
 
             if "U" in terms:
                 add(onsite_U(s.U, i))
@@ -310,8 +341,8 @@ def hubbard_square_pbc(L, system, terms=None):
             # Nearest neighbours, and the density-density amplitude on each: the x
             # bond (along a1) carries V + V^d, the y bond (along a2) V - V^d.
             nn = [
-                (row * L + (col + 1) % L, s.V + s.Vd),        # +x
-                (((row + 1) % L) * L + col, s.V - s.Vd),      # +y
+                (row * Lx + (col + 1) % Lx, s.V + s.Vd),        # +x
+                (((row + 1) % Ly) * Lx + col, s.V - s.Vd),      # +y
             ]
             for j, V_bond in nn:
                 if "t" in terms:
@@ -323,8 +354,8 @@ def hubbard_square_pbc(L, system, terms=None):
 
             # Next-nearest neighbours
             nnn = [
-                ((row + 1) % L) * L + (col + 1) % L,          # +x, +y
-                ((row + 1) % L) * L + (col - 1) % L,          # +x, -y
+                ((row + 1) % Ly) * Lx + (col + 1) % Lx,         # +x, +y
+                ((row + 1) % Ly) * Lx + (col - 1) % Lx,         # -x, +y
             ]
             if "tprime" in terms:
                 for j in nnn:
@@ -468,7 +499,7 @@ def build_systems(mode, values_per_parameter, grid="axes", **fixed):
 # Everything below is ``hubbard_square_pbc`` with one change: every hopping
 # amplitude carries a Peierls phase,
 #
-#     t  ->  t e^{i phi . delta},        phi = theta / L,
+#     t  ->  t e^{i phi . delta},        phi = (theta_x / Lx, theta_y / Ly),
 #
 # with ``delta`` the displacement of the bond and ``theta = (theta_x, theta_y)``
 # the twist (``twist.Twist``).  The interactions (U, V, V^d) are untouched -- they
@@ -546,12 +577,14 @@ def _bonds(L, row, col):
     ``delta`` is the displacement in (x, y) cells, which is what the Peierls phase
     contracts with.  The nearest-neighbour bonds are ``+x`` and ``+y``, the
     next-nearest ones ``+x+y`` and ``-x+y``; counting each undirected bond once,
-    as ``hubbard_square_pbc`` does.
+    as ``hubbard_square_pbc`` does.  ``L`` is an int or ``(Lx, Ly)``.
     """
-    nn = [(row * L + (col + 1) % L, (1, 0)),                      # +x
-          (((row + 1) % L) * L + col, (0, 1))]                    # +y
-    nnn = [(((row + 1) % L) * L + (col + 1) % L, (1, 1)),         # +x +y
-           (((row + 1) % L) * L + (col - 1) % L, (-1, 1))]        # -x +y
+    Lx, Ly = lattice_dims(L)
+    up = (row + 1) % Ly
+    nn = [(row * Lx + (col + 1) % Lx, (1, 0)),                    # +x
+          (up * Lx + col, (0, 1))]                                # +y
+    nnn = [(up * Lx + (col + 1) % Lx, (1, 1)),                    # +x +y
+           (up * Lx + (col - 1) % Lx, (-1, 1))]                   # -x +y
     return nn, nnn
 
 
@@ -559,7 +592,11 @@ def _bonds(L, row, col):
 #  The Hamiltonian, and its twist derivative                                  #
 # --------------------------------------------------------------------------- #
 def hubbard_square_twisted(L, twist, terms=None):
-    """``twist``'s Hamiltonian on an L x L torus, in the uniform Peierls gauge.
+    """``twist``'s Hamiltonian on an L x L (or Lx x Ly) torus, in the uniform Peierls gauge.
+
+    ``L`` is an int or ``(Lx, Ly)``; the x bonds carry ``theta_x / Lx`` and the y
+    bonds ``theta_y / Ly``, so a twist is spread over the bonds that actually wind
+    around its own direction.
 
     The fixed-template rule of ``hubbard_square_pbc`` holds: every term is
     emitted whatever its amplitude, so that the operators of two twists have
@@ -576,7 +613,8 @@ def hubbard_square_twisted(L, twist, terms=None):
     terms = _checked_terms(required_terms([s]) if terms is None else terms, s)
     # one bond phase per species: a charge twist makes them equal, a spin twist
     # opposite.  The interaction terms are diagonal and see neither.
-    phi_up, phi_dn = twist.flux_of(L, +1), twist.flux_of(L, -1)
+    Lx, Ly = lattice_dims(L)
+    phi_up, phi_dn = twist.flux_of((Lx, Ly), +1), twist.flux_of((Lx, Ly), -1)
     H = None
 
     def add(term):
@@ -587,13 +625,13 @@ def hubbard_square_twisted(L, twist, terms=None):
         return tuple(np.exp(1j * (p[0] * delta[0] + p[1] * delta[1]))
                      for p in (phi_up, phi_dn))
 
-    for row in range(L):
-        for col in range(L):
-            i = row * L + col
+    for row in range(Ly):
+        for col in range(Lx):
+            i = row * Lx + col
             if "U" in terms:
                 add(onsite_U(s.U, i))
 
-            nn, nnn = _bonds(L, row, col)
+            nn, nnn = _bonds((Lx, Ly), row, col)
             # the x bond (along a1) carries V + V^d, the y bond (along a2) V - V^d
             for (j, delta), V_bond in zip(nn, (s.V + s.Vd, s.V - s.Vd)):
                 pu, pd = phases(delta)
@@ -637,9 +675,11 @@ def current_operator(L, twist, axis, channel="charge", terms=None):
     is the *whole* current: the bare hopping, the next-nearest hopping and the
     density-assisted piece all carry the phase and all contribute.
 
-    A bond's phase is ``p = (theta . delta) / L``, so ``dp/dtheta_axis =
-    delta[axis] / L``: bonds perpendicular to ``axis`` drop out, and the two
-    diagonals contribute with opposite sign for ``axis = 0``.
+    A bond's phase is ``p = theta_x delta_x / Lx + theta_y delta_y / Ly``, so
+    ``dp/dtheta_axis = delta[axis] / L_axis``: bonds perpendicular to ``axis`` drop
+    out, and the two diagonals contribute with opposite sign for ``axis = 0``.  On a
+    rectangle the factor is the side *along* the current, ``Lx`` for x and ``Ly``
+    for y.
 
     Units: ``theta`` in radians, so this is ``dE/dtheta``; the current per site is
     ``dE/dtheta / N`` and the superfluid/charge stiffness is its second derivative.
@@ -654,7 +694,9 @@ def current_operator(L, twist, axis, channel="charge", terms=None):
         raise ValueError(f"channel must be 'charge' or 'spin', got {channel!r}")
     s = twist.system
     terms = _checked_terms(required_terms([s]) if terms is None else terms, s)
-    phi = {+1: twist.flux_of(L, +1), -1: twist.flux_of(L, -1)}
+    Lx, Ly = lattice_dims(L)
+    L_axis = (Lx, Ly)[axis]
+    phi = {+1: twist.flux_of((Lx, Ly), +1), -1: twist.flux_of((Lx, Ly), -1)}
     #: d(theta_s)/d(theta_channel): +1 for both species in the charge channel, and
     #: -1 for the down species in the spin channel.  This is the whole difference
     #: between the particle current and the spin current.
@@ -666,14 +708,14 @@ def current_operator(L, twist, axis, channel="charge", terms=None):
         J = term if J is None else J + term
 
     def dw(amplitude, delta, spin):
-        """d/dtheta of ``amplitude e^{i p_s}`` = ``i sign_s (delta[axis]/L) amplitude e^{i p_s}``."""
+        """d/dtheta of ``amplitude e^{i p_s}`` = ``i sign_s (delta[axis]/L_axis) amplitude e^{i p_s}``."""
         p = phi[spin][0] * delta[0] + phi[spin][1] * delta[1]
-        return 1j * sign[spin] * (delta[axis] / L) * amplitude * np.exp(1j * p)
+        return 1j * sign[spin] * (delta[axis] / L_axis) * amplitude * np.exp(1j * p)
 
-    for row in range(L):
-        for col in range(L):
-            i = row * L + col
-            nn, nnn = _bonds(L, row, col)
+    for row in range(Ly):
+        for col in range(Lx):
+            i = row * Lx + col
+            nn, nnn = _bonds((Lx, Ly), row, col)
             for j, delta in nn:
                 if "t" in terms:
                     add(_hop(dw(s.t, delta, +1), dw(s.t, delta, -1), i, j))

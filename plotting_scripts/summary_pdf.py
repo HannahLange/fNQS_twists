@@ -124,7 +124,7 @@ DEFAULT_PAGES = [page for page in PAGES if page not in ("charge", "paircond")]
 #: skipped, with its reason printed, for every other.  It used to be left out of
 #: DEFAULT_PAGES for that reason, which also left it out of the one summary it belongs
 #: in; the condition says where it belongs instead of excluding it everywhere.
-APPLIES_TO = {"binding": (lambda L, ne: ne == L * L - 2,
+APPLIES_TO = {"binding": (lambda L, ne: ne == _sites(L) - 2,
                           "it is the two-dopant page, and this is not an Ne = L*L - 2 run")}
 
 #: page -> the run modes it is built for.  A page in here draws *other* runs than the
@@ -199,16 +199,25 @@ def pdf_names(runs):
     return names
 
 
+def _sites(L):
+    """N of a size as `shape_of` gives it: 8 -> 64, "8x10" -> 80"""
+    sides = [int(v) for v in str(L).split("x")]
+    return sides[0] * sides[-1]
+
+
 def shape_of(run_name):
-    """``(L, Ne)`` of a run from its directory name, or ``(0, 0)`` if it has neither"""
-    L = re.search(r"_L(\d+)_", run_name)
+    """``(L, Ne)`` of a run from its directory name, or ``(0, 0)`` if it has neither.
+
+    L is the size as the name spells it: ``"8"`` for 8 x 8, ``"8x10"`` for a rectangle."""
+    L = re.search(r"_L(\d+(?:x\d+)?)_", run_name)
     ne = re.search(r"_Ne(\d+)_", run_name)
-    return (int(L.group(1)) if L else 0, int(ne.group(1)) if ne else 0)
+    size = (L.group(1) if "x" in L.group(1) else int(L.group(1))) if L else 0
+    return (size, int(ne.group(1)) if ne else 0)
 
 
 def size_tag(run_name):
     """``L8 N50`` off a run directory name, for labelling a page with whose run it is"""
-    L = re.search(r"_L(\d+)_", run_name)
+    L = re.search(r"_L(\d+(?:x\d+)?)_", run_name)
     ne = re.search(r"_Ne(\d+)_", run_name)
     return " ".join(p for p in (f"L{L.group(1)}" if L else None,
                                 f"N{ne.group(1)}" if ne else None) if p) or run_name

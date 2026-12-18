@@ -41,7 +41,7 @@ from tachys.lattice.operator.local_estimator import compute_expectation
 from tachys.parallel import mesh
 from tachys.utils import _cast_floating_to
 
-from hamiltonian import current_operator, hubbard_square_twisted
+from hamiltonian import current_operator, hubbard_square_twisted, lattice_dims
 
 
 def _expectation(operator, state, wf, log_amps):
@@ -71,7 +71,7 @@ def calculate_twist_energy(L1, L2, state, wf, action, key, filename, ext="", run
     state, log_amps = _fresh_samples(state, wf, action, key, nsweeps)
     N = state.lattice.Ns
     N_mc = state.occupations.shape[0]
-    H = combine_systems([hubbard_square_twisted(L1, twist)], N_mc)
+    H = combine_systems([hubbard_square_twisted((L1, L2), twist)], N_mc)
     mean, var = _expectation(H, state, wf, log_amps)
 
     res = np.array([float(mean) / N, float(var) / N, float(N_mc)])
@@ -89,7 +89,9 @@ def calculate_current(L1, L2, state, wf, action, key, filename, ext="", run="", 
     Saves ``[dE/dtheta_x, dE/dtheta_y, var_x, var_y, N_mc]`` to
     ``results/current_<filename>.npy``.  The derivative is per radian and for the
     whole lattice, not per site -- divide by ``L1 * L2`` for the current density
-    -- and its error is ``sqrt(var / N_mc)``, as everywhere else here.
+    -- and its error is ``sqrt(var / N_mc)``, as everywhere else here.  ``L1`` is
+    Lx and ``L2`` Ly, so on a rectangle theta_x is spread over Lx bonds and theta_y
+    over Ly.
 
     Both components are always measured, including the one that is zero by
     symmetry: that zero is the cheapest check there is that the twist went in
@@ -102,7 +104,7 @@ def calculate_current(L1, L2, state, wf, action, key, filename, ext="", run="", 
 
     means, variances = [], []
     for axis in (0, 1):
-        J = combine_systems([current_operator(L1, twist, axis)], N_mc)
+        J = combine_systems([current_operator((L1, L2), twist, axis)], N_mc)
         mean, var = _expectation(J, state, wf, log_amps)
         means.append(float(mean))
         variances.append(float(var))
@@ -148,10 +150,11 @@ def dcouplings_dtheta(twist, L, axis, channel="charge", conditioning="flux",
     twist **in radians**, so that it pairs with ``current_operator``, which is also
     per radian.  Mind the two conversions that live in ``twist.py``: ``theta`` is
     stored in units of pi, and the conditioning is built from the *bond* flux
-    ``phi = theta/L``.
+    ``phi_a = theta_a / L_a``.  ``L`` is an int or ``(Lx, Ly)``; on a rectangle the
+    chain-rule factor is the side along ``axis``.
 
         'flux'   c = (cos phi_x, sin phi_x, cos phi_y, sin phi_y, cos phi_sx, ...)
-                 dc/dtheta_a = (-sin phi_a, cos phi_a) / L in that axis' slot
+                 dc/dtheta_a = (-sin phi_a, cos phi_a) / L_a in that axis' slot
         'angle'  c = (theta_x/pi, theta_y/pi, theta_sx/pi, theta_sy/pi)
                  dc/dtheta_a = 1/pi in that slot
 
@@ -166,10 +169,11 @@ def dcouplings_dtheta(twist, L, axis, channel="charge", conditioning="flux",
     c = np.asarray(twist.couplings(L, conditioning), dtype=np.float64)
     tangent = np.zeros_like(c)
     if conditioning == "flux":
+        L_axis = lattice_dims(L)[axis]
         flux = twist.flux(L) if channel == "charge" else twist.spin_flux(L)
         slot = (0 if channel == "charge" else 4) + 2 * axis
-        tangent[slot] = -np.sin(flux[axis]) / L
-        tangent[slot + 1] = np.cos(flux[axis]) / L
+        tangent[slot] = -np.sin(flux[axis]) / L_axis
+        tangent[slot + 1] = np.cos(flux[axis]) / L_axis
     elif conditioning == "angle":
         tangent[(0 if channel == "charge" else 2) + axis] = 1.0 / np.pi
     else:
@@ -259,7 +263,7 @@ def calculate_current_full(L1, L2, state, wf, action, key, filename, ext="", run
 
     # the local energy of this twist's own Hamiltonian, per walker: the same object
     # calculate_twist_energy averages, kept unsummed for the covariance below
-    H = combine_systems([hubbard_square_twisted(L1, twist)], N_mc)
+    H = combine_systems([hubbard_square_twisted((L1, L2), twist)], N_mc)
     out = compute_expectation(H, wf, state, log_amps)
     E_loc = jnp.asarray(out[0] if isinstance(out, tuple) else out).reshape(-1)
     E = jnp.mean(E_loc)
@@ -267,12 +271,13 @@ def calculate_current_full(L1, L2, state, wf, action, key, filename, ext="", run
 
     hf_means, hf_vars, resp_means, resp_vars = [], [], [], []
     for axis in (0, 1):
-        J = combine_systems([current_operator(L1, twist, axis, channel=channel)], N_mc)
+        J = combine_systems([current_operator((L1, L2), twist, axis, channel=channel)],
+                            N_mc)
         mean, var = _expectation(J, state, wf, log_amps)
         hf_means.append(float(mean))
         hf_vars.append(float(var))
 
-        tangent = dcouplings_dtheta(twist, L1, axis, channel=channel,
+        tangent = dcouplings_dtheta(twist, (L1, L2), axis, channel=channel,
                                     conditioning=conditioning, n_couplings=n_couplings)
         O = _dlogpsi(wf, state, tangent).reshape(-1)
         r = 2.0 * jnp.real(jnp.conj(O - jnp.mean(O)) * dE)

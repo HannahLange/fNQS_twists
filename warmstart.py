@@ -49,6 +49,7 @@ import orbax.checkpoint as ocp
 from tachys.lattice.lattice_database import square
 from tachys.lattice.foundation.foundation_state import FermionFoundationState
 from foundation_sbp import foundation_spin_token_sbp, standardiser
+from hamiltonian import lattice_dims
 
 
 def load_manifest(run_dir):
@@ -106,22 +107,31 @@ def pick_system(manifest, wanted, atol=1e-9):
 
 
 def lattice_of(manifest):
-    """(L, Ne) of a trained run, from the manifest or from its first file stem.
+    """((Lx, Ly), Ne) of a trained run, from the manifest or from its first file stem.
 
-    Runs written before the manifest carried ``L`` and ``Ne`` still name them in
-    every stem -- ``L8_Ne50_U8.0_...`` -- so the stem is the fallback rather than a
-    reason to skip the check.  Returns (None, None) only if neither says.
+    The manifest carries ``Lx``/``Ly`` (every run since rectangles), or only ``L``
+    (square runs before them).  Runs written before the manifest carried a size at
+    all still name it in every stem -- ``L8_Ne50_...`` or ``L8x10_Ne64_...`` -- so the
+    stem is the fallback rather than a reason to skip the check.  Returns None in
+    place of whichever of the two nothing says.
     """
-    L, Ne = manifest.get("L"), manifest.get("Ne")
-    if L is not None and Ne is not None:
-        return int(L), int(Ne)
+    dims, Ne = None, manifest.get("Ne")
+    if manifest.get("Lx") is not None and manifest.get("Ly") is not None:
+        dims = (int(manifest["Lx"]), int(manifest["Ly"]))
+    elif manifest.get("L") is not None:
+        dims = lattice_dims(manifest["L"])
+    if dims is not None and Ne is not None:
+        return dims, int(Ne)
     systems = manifest.get("systems") or [{}]
     for part in str(systems[0].get("stem", "")).split("_"):
         if part.startswith("Ne") and part[2:].isdigit():
-            Ne = int(part[2:])
-        elif part.startswith("L") and part[1:].isdigit():
-            L = int(part[1:])
-    return (None if L is None else int(L)), (None if Ne is None else int(Ne))
+            Ne = int(part[2:]) if Ne is None else Ne
+        elif dims is None and part.startswith("L"):
+            sides = part[1:].split("x")
+            if all(side.isdigit() for side in sides) and len(sides) in (1, 2):
+                dims = lattice_dims(int(sides[0]) if len(sides) == 1
+                                    else tuple(map(int, sides)))
+    return dims, (None if Ne is None else int(Ne))
 
 
 #: the parameters that have to agree for a warm start to mean anything, and what
@@ -149,8 +159,10 @@ def check_matches(manifest, source_system, system, L, Ne):
     passing.  (That is not hypothetical; it is the bug this function was written
     for.)
 
-    L and Ne are checked as well.  A wrong L is caught downstream as a shape
-    mismatch, but a wrong Ne need not be: it changes the number of occupied
+    The lattice (``L``, an int or ``(Lx, Ly)``) and Ne are checked as well.  A wrong
+    size is caught downstream as a shape mismatch -- but not a transposed
+    rectangle, 10 x 8 against 8 x 10, which has every shape right -- and a wrong Ne
+    need not be either: it changes the number of occupied
     orbitals without necessarily changing any parameter's shape, so a warm start
     across fillings could otherwise load cleanly and mean nothing.
 
@@ -159,10 +171,13 @@ def check_matches(manifest, source_system, system, L, Ne):
     """
     problems = []
 
-    src_L, src_Ne = lattice_of(manifest)
-    for name, here, there in (("L", L, src_L), ("Ne", Ne, src_Ne)):
-        if there is not None and int(here) != int(there):
-            problems.append(f"{name}: this run is {here}, the trained state is {there}")
+    src_dims, src_Ne = lattice_of(manifest)
+    here_dims = lattice_dims(L)
+    if src_dims is not None and tuple(here_dims) != tuple(src_dims):
+        problems.append(f"lattice: this run is {here_dims[0]} x {here_dims[1]}, the trained "
+                        f"state is {src_dims[0]} x {src_dims[1]}")
+    if src_Ne is not None and int(Ne) != int(src_Ne):
+        problems.append(f"Ne: this run is {Ne}, the trained state is {src_Ne}")
 
     renormalised = []
     for name, consequence in MUST_MATCH.items():
@@ -197,18 +212,20 @@ def check_matches(manifest, source_system, system, L, Ne):
 
 
 def source_model(manifest, L, Ne, *, num_layers, d_model, num_heads, film_hidden,
-                 film_every_layer, pair_form=None):
+                 film_every_layer, pair_form=None, complex=False):
     """the fNQS model the checkpoint was written by, rebuilt to restore onto.
 
     The architecture is not in the manifest -- it is in the run's directory name --
     so it is passed in and checked by the restore: a mismatch shows up as an orbax
-    structure error rather than as silently wrong weights.
+    structure error rather than as silently wrong weights.  ``complex``: the source
+    trained the complex pairing kernel (a ``--spin_apbc`` sweep), whose ``W_imag``
+    the restore must have a slot for.
     """
     table = np.asarray([s["couplings"] for s in manifest["systems"]], dtype=np.float64)
     model = foundation_spin_token_sbp(
-        square(shape=(L, L)), Ne, num_layers=num_layers, d_model=d_model,
+        square(shape=lattice_dims(L)), Ne, num_layers=num_layers, d_model=d_model,
         num_heads=num_heads, coupling_table=table, film_hidden=film_hidden,
-        film_every_layer=film_every_layer, pair_form=pair_form,
+        film_every_layer=film_every_layer, pair_form=pair_form, complex=complex,
         dtype=jnp.float32, param_dtype=jnp.float64)
     return model, table
 
@@ -222,8 +239,9 @@ def load_params(run_dir, model, table, L, Ne, step=None):
     step = steps[-1] if step is None else int(step)
     if step not in steps:
         raise SystemExit(f"step {step} is not in {root} (have {steps})")
+    Lx, Ly = lattice_dims(L)
     state = FermionFoundationState(
-        occupations=jnp.zeros((1, 2 * L * L), dtype=jnp.int32), lattice=square(shape=(L, L)),
+        occupations=jnp.zeros((1, 2 * Lx * Ly), dtype=jnp.int32), lattice=square(shape=(Lx, Ly)),
         Ne=Ne, system_couplings=jnp.asarray(table[:1]),
         system_ids=jnp.zeros((1,), dtype=jnp.int32), n_systems=len(table))
     template = model.init(jax.random.key(0), state)

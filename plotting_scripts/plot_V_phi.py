@@ -737,10 +737,26 @@ def measured_row(mod, found, ax_e, ax_j, tag=""):
     return colours
 
 
+def _flux_size(manifest):
+    """the lattice of a twisted run as its name says it: 8 for 8 x 8, '8x10' for 8 x 10"""
+    if manifest.get("Lx") is not None and manifest.get("Ly") is not None:
+        Lx, Ly = int(manifest["Lx"]), int(manifest["Ly"])
+        return Lx if Lx == Ly else f"{Lx}x{Ly}"
+    return int(manifest["L"])
+
+
+def _lattice_order(item):
+    """sort key of a `flux_groups` item: by site count, so 8 x 8 comes before 8 x 10 and
+    12 x 12, whatever mix of square (int) and rectangle ('8x10') sizes is present"""
+    (size, ne), _ = item
+    sides = [int(v) for v in str(size).split("x")]
+    return (sides[0] * sides[-1], str(size), ne)
+
+
 def lattice_tag(found):
-    """"$L = 8$, $N_e = 50$:  " for the first run of `found`"""
+    """"$L = 8$, $N_e = 50$:  " for the first run of `found` ("$L = 8x10$" on a rectangle)"""
     man = found[0][1]
-    return rf"$L = {int(man['L'])}$, $N_e = {int(man['Ne'])}$:   "
+    return rf"$L = {_flux_size(man)}$, $N_e = {int(man['Ne'])}$:   "
 
 
 def split_current_row(mod, lattices, axes):
@@ -767,14 +783,14 @@ def split_current_row(mod, lattices, axes):
                             label=mod.label_of(row[1]))
             ax.axhline(0.0, color=GRID, lw=1.0)
             ax.axvline(0.0, color=GRID, lw=1.0)
-            ax.set_xlabel(r"$\theta_x/\pi$")
+            ax.set_xlabel(rf"$\theta_{mod.theta_symbol(found)}/\pi$")
             ax.set_title(tag + name, fontsize=9.5, color=INK, pad=6)
             style(ax)
         lo = min(ax_h.get_ylim()[0], ax_f.get_ylim()[0])
         hi = max(ax_h.get_ylim()[1], ax_f.get_ylim()[1])
         ax_h.set_ylim(lo, hi)
         ax_f.set_ylim(lo, hi)
-        ax_h.set_ylabel(r"$\mathrm{d}E/\mathrm{d}\theta_x \,/\, N$   $[t]$")
+        ax_h.set_ylabel(rf"$\mathrm{{d}}E/\mathrm{{d}}\theta_{mod.theta_symbol(found)} \,/\, N$   $[t]$")
         legend(ax_h, fontsize=6.5)
 
 
@@ -871,9 +887,9 @@ def stiffness_page(args):
     if args.stiffness_figure == "summary":
         # every other lattice with twisted runs gets its own measured row under the
         # first one's; read one lattice at a time, as the highlights page does
-        first = (int(found[0][1]["L"]), int(found[0][1]["Ne"]))
+        first = (_flux_size(found[0][1]), int(found[0][1]["Ne"]))
         extra = []
-        for key, pattern in sorted(flux_groups(args.states).items()):
+        for key, pattern in sorted(flux_groups(args.states).items(), key=_lattice_order):
             if key == first:
                 continue
             got_x = stiffness_data(args, f"stiffness page, $L={key[0]}$", run=pattern)
@@ -968,7 +984,7 @@ def highlights_page(data, dopings, modes, args, colour_of, marker_of, runs=None)
     # --- the stiffness and the mass, from the twisted runs -----------------------
     # one collect per lattice, not one for all of them: see `flux_groups`
     by_lattice, free = {}, {}
-    for key, pattern in sorted(flux_groups(args.states).items()):
+    for key, pattern in sorted(flux_groups(args.states).items(), key=_lattice_order):
         got = stiffness_data(args, f"highlights page, $L={key[0]}$", run=pattern)
         if got is None:
             continue
@@ -1123,7 +1139,7 @@ def two_scales_rows(dopings, modes, args, runs, what):
     import gap_estimates as ge          # for BCS_RATIO, the 1.764
 
     stiff = {}
-    for key, pattern in sorted(flux_groups(args.states).items()):
+    for key, pattern in sorted(flux_groups(args.states).items(), key=_lattice_order):
         got = stiffness_data(args, f"{what}, $L={key[0]}$", run=pattern)
         if got is None:
             continue
@@ -1343,7 +1359,7 @@ def flux_groups(states):
             continue
         if manifest.get("mode") != "flux":
             continue
-        groups[(int(manifest["L"]), int(manifest["Ne"]))] = None
+        groups[(_flux_size(manifest), int(manifest["Ne"]))] = None
     return {key: f"*flux_L{key[0]}_Ne{key[1]}_*" for key in groups}
 
 

@@ -300,9 +300,12 @@ def measured_energy(results_dir, stem, sites):
 
 
 def sites_of(stem):
-    """L*L from a stem that starts L{L}_Ne{Ne}_..., or None if it does not."""
-    m = re.match(r"L(\d+)_", str(stem))
-    return int(m.group(1)) ** 2 if m else None
+    """N from a stem that starts L{L}_Ne{Ne}_... (L*L) or L{Lx}x{Ly}_Ne{Ne}_... (Lx*Ly),
+    or None if it does not."""
+    m = re.match(r"L(\d+)(?:x(\d+))?_", str(stem))
+    if not m:
+        return None
+    return int(m.group(1)) * int(m.group(2) or m.group(1))
 
 
 def free_energy(manifest, system):

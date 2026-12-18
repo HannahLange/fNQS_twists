@@ -28,7 +28,7 @@ from tachys.lattice.exact_diag import build_sparse_hamiltonian, fermions_hilbert
 from tachys.lattice.fermions.fermion_state import FermionState
 from tachys.lattice.lattice_database import square
 
-from hamiltonian import System, hubbard_square_pbc
+from hamiltonian import System, hubbard_square_pbc, hubbard_square_twisted, lattice_dims
 
 #: the stored repo ED value this module is checked against
 REFERENCE = {"L": 2, "Ne": 2, "U": 8.0, "t": 1.0, "Vd": -1.0, "E": -7.148468499274307,
@@ -47,22 +47,34 @@ def pack(state):
 
 
 def basis(L, Ne, sz0=True):
-    """Every configuration of Ne electrons on an L x L lattice, (dim, 2 Ns).
+    """Every configuration of Ne electrons on an L x L (or ``L = (Lx, Ly)``) lattice, (dim, 2 Ns).
 
     ``sz0`` keeps only N_up = N_dn = Ne/2, the sector the SBP ansatz spans.
     """
-    Ns = L * L
+    Lx, Ly = lattice_dims(L)
+    Ns = Lx * Ly
     states = fermions_hilbert_space(Ns, Ne)
     if sz0:
         states = states[states[:, :Ns].sum(1) == Ne // 2]
     return states
 
 
-def spectrum(L, Ne, system, k=1, sz0=True):
-    """The lowest ``k`` eigenvalues of ``system``'s Hamiltonian, ascending."""
+def sparse_matrix(L, Ne, operator, sz0=True):
+    """Any tachys operator on the (S^z = 0) Ne-electron space of the lattice, as a sparse matrix."""
     states = basis(L, Ne, sz0=sz0)
-    full = FermionState(occupations=jnp.asarray(states), lattice=square(shape=(L, L)), Ne=Ne)
-    matrix, _ = build_sparse_hamiltonian(full, hubbard_square_pbc(L, system), pack)
+    full = FermionState(occupations=jnp.asarray(states), lattice=square(shape=lattice_dims(L)),
+                        Ne=Ne)
+    matrix, _ = build_sparse_hamiltonian(full, operator, pack)
+    return matrix
+
+
+def spectrum(L, Ne, system, k=1, sz0=True, twist=None):
+    """The lowest ``k`` eigenvalues of ``system``'s Hamiltonian, ascending.
+
+    ``twist`` (a ``twist.Twist`` over ``system``) diagonalizes the twisted operator
+    ``hubbard_square_twisted`` instead of the PBC one."""
+    op = hubbard_square_pbc(L, system) if twist is None else hubbard_square_twisted(L, twist)
+    matrix = sparse_matrix(L, Ne, op, sz0=sz0)
     dim = matrix.shape[0]
     if k >= dim:                                  # eigsh needs k < dim; just densify
         return np.sort(np.linalg.eigvalsh(matrix.toarray()))[:k], dim

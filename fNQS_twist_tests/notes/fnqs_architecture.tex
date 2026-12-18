@@ -1,7 +1,10 @@
 \documentclass[11pt,a4paper]{article}
 
 \usepackage[margin=2.3cm]{geometry}
-\usepackage{amsmath,amssymb,bm}
+\usepackage{amsmath,amssymb,bm,amsthm}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}[lemma]{Proposition}
+\newtheorem{corollary}[lemma]{Corollary}
 \usepackage{booktabs}
 \usepackage{array}
 \usepackage{enumitem}
@@ -280,6 +283,319 @@ baseline \code{spin\_token\_sbp} ($\dmodel = 64$, $16$ heads, $6$ layers, $L=8$)
 \noindent The conditioning is $3\%$ of the network; the trunk it modulates is $95\%$. The
 parameter count does not grow with $n_{\mathrm{sys}}$ --- that is the point --- but the
 \emph{batch} does, which is the real cost of a foundation run and is where the GPU budget goes.
+
+\section{Change 5: spin APBC for closed shells at $K = 0$}
+\label{sec:spinapbc}
+
+\noindent\textit{17 December 2026. Implemented as \code{run\_fnqs.py --spin\_apbc} in the
+uncommitted working tree; without the flag the driver reproduces the committed version byte for byte.}
+
+\paragraph{The problem.} At $20\%$ doping the rectangles are open shells with periodic boundaries
+and closed with antiperiodic ones. With a charge APBC in the uniform gauge (needed for
+translation invariance), both Fermi seas are centred at $\phi = \pi/L$ per axis. The partner of
+$\bm k$ is then $\bm Q - \bm k$ with $\bm Q = 2\phi$. The pairing head depends only on the
+displacement between the two electrons, so it builds only $(\bm k, -\bm k)$ pairs and cannot
+represent this state.
+
+\paragraph{\new The solution: spin APBC.} Twist the two spins oppositely:
+\begin{equation}
+  \bm\theta_\uparrow = (\pi, \pi), \qquad \bm\theta_\downarrow = (-\pi, -\pi).
+  \label{eq:spinapbc}
+\end{equation}
+The two choices differ by a $2\pi$ twist of the down spins, which is a gauge transformation, so
+this is the \emph{same physics} as charge APBC: same spectrum, same closed shell, same stiffness.
+Only the gauge changes, and in this gauge the up sea is centred at $+\phi$ and the down sea at
+$-\phi$ (fig.~\ref{fig:spinapbc}). The partner of $\bm k\!\uparrow$ is $-\bm k\!\downarrow$, so
+$\bm Q = 0$ and $\bm K = 0$. These are the pairs the head builds.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=4.2mm, y=4.2mm,
+  occ/.style={circle, fill=black!75, inner sep=1.5pt},
+  emp/.style={circle, draw=black!40, fill=white, inner sep=1.2pt},
+  pk/.style={circle, fill=orange!75!black, inner sep=2.2pt},
+  ax/.style={black!30, -{Latex[length=1.5mm]}},
+  lbl/.style={font=\scriptsize, text=black!65},
+  ttl/.style={font=\small}]
+\foreach \sx/\sg/\spin/\occset/\kx/\ky/\klab/\anc in {
+    0/1/\uparrow/{0/0,0/1,1/0,1/1,-1/0,-1/1,0/-1,0/2,1/-1,1/2,2/0,2/1}/2/1/{\bm k}/south west,
+    6/-1/\downarrow/{0/0,0/-1,-1/0,-1/-1,1/0,1/-1,0/1,0/-2,-1/1,-1/-2,-2/0,-2/-1}/-2/-1/{-\bm k}/north east} {
+  \begin{scope}[xshift=\sx cm]
+    \draw[ax] (-3.7,0) -- (4.8,0) node[right, lbl] {$k_x$};
+    \draw[ax] (0,-3.7) -- (0,4.8) node[above, lbl] {$k_y$};
+    \foreach \x in {-3,...,4} \foreach \y in {-3,...,4} \node[emp] at (\x,\y) {};
+    \foreach \x/\y in \occset \node[occ] at (\x,\y) {};
+    \node[pk] at (\kx,\ky) {};
+    \node[lbl, text=orange!75!black, font=\footnotesize, anchor=\anc, fill=white, inner sep=0.6pt] at (\kx+0.12*\sg,\ky+0.12*\sg) {$\klab$};
+    \node[text=orange!75!black] at (0.5*\sg,0.5*\sg) {\scriptsize$\times$};
+    \node[ttl] at (0.5,-5.0) {$\spin$:\; centred at $\ifnum\sg=1 +\else -\fi(\phi,\phi)$};
+  \end{scope}
+}
+\end{tikzpicture}
+\caption{Spin APBC on the square lattice ($8\times8$, twelve electrons per spin, $t' = 0$). Dots
+are the uniform-gauge momenta $\bm k = 2\pi\bm n/L$; filled dots are occupied, and $\times$ marks the
+centre of each sea. The down sea is the mirror image of the up sea, so every occupied
+$\bm k\!\uparrow$ has its partner $-\bm k\!\downarrow$ (one pair in orange): $\bm Q = 0$.}
+\label{fig:spinapbc}
+\end{figure}
+
+\paragraph{Why the pairing kernel must be complex.} The up sea is centred at $+\bm\phi$ and the
+down sea at $-\bm\phi$, so the occupied set $S$ is not inversion symmetric, $S \neq -S$. This
+subsection shows that this alone forces a complex pairing matrix.
+
+\smallskip\noindent\textit{Notation.} We follow Rende, Viteritti and Georges,
+arXiv:2608.12465 (2026), Eqs.~(2)--(4).
+\begin{itemize}[leftmargin=1.6em]
+  \item A configuration is $\boldsymbol n = (n_{1\uparrow},\dots,n_{N\uparrow},n_{1\downarrow},\dots,n_{N\downarrow})$,
+        with sites $i, j = 1,\dots,N$ at positions $\bm r_i$, and $N_e$ electrons.
+  \item The ansatz is $\Psi_\theta$, with parameters $\theta$ (not a twist angle).
+  \item $\Psi_0$ is the exact ground state of $\hat H$, and $\Phi$ is the free one.
+  \item $\bm k$ is a momentum, and $\tilde f_{\bm k}$ is the Fourier transform of the pairing matrix $f$.
+\end{itemize}
+
+\smallskip\noindent\textit{Setting.} Uniform gauge, spin APBC \eqref{eq:spinapbc},
+$\bm\phi = (\pi/L_x, \pi/L_y)$. The momenta lie on the periodic grid
+$\bm k = 2\pi(\nu_x/L_x,\, \nu_y/L_y)$, with
+$\hat c^\dagger_{\bm k\sigma} = N^{-1/2}\sum_i e^{i\bm k\cdot\bm r_i}\hat c^\dagger_{i\sigma}$. The bond phase
+$\pm\bm\phi$ shifts the two bands in opposite directions:
+\begin{equation}
+  \varepsilon_\uparrow(\bm k) = \varepsilon(\bm k - \bm\phi), \qquad
+  \varepsilon_\downarrow(\bm k) = \varepsilon(\bm k + \bm\phi) = \varepsilon_\uparrow(-\bm k),
+  \qquad
+  \varepsilon(\bm p) = -2t(\cos p_x + \cos p_y) - 4t'\cos p_x\cos p_y .
+\end{equation}
+Let $S$ be the $N_e/2$ lowest levels of $\varepsilon_\uparrow$. It is a closed shell, so it is unique.
+The down sea is then $-S$, and the free ground state is
+\begin{equation}
+  |\Phi\rangle = \prod_{\bm k\in S} \hat b^\dagger_{\bm k}\,|0\rangle, \qquad
+  \hat b^\dagger_{\bm k} = \hat c^\dagger_{\bm k\uparrow}\,\hat c^\dagger_{-\bm k\downarrow},
+  \label{eq:phi}
+\end{equation}
+a product of zero-momentum pairs. Measured from the up centre, $\bm p = \bm k - \bm\phi$, the up
+problem is the APBC band $\varepsilon(\bm p)$. Since $\varepsilon$ is even and the shell is unique,
+$S_p = S - \bm\phi$ satisfies $S_p = -S_p$: the up sea is symmetric about $+\bm\phi$, the down sea
+about $-\bm\phi$ (fig.~\ref{fig:spinapbc}).
+
+\smallskip\noindent\textit{The SBP state.} The head is the pair-product state of the reference,
+\begin{equation}
+  \Psi_\theta(\boldsymbol n)
+  = \langle \boldsymbol n|\Bigl(\sum_{i,j=1}^{N} f_{ij}(\boldsymbol n)\,\hat c^\dagger_{i\uparrow}\hat c^\dagger_{j\downarrow}\Bigr)^{N_e/2}|0\rangle
+  = \det\bigl[\boldsymbol n_\uparrow \star f(\boldsymbol n) \star \boldsymbol n_\downarrow\bigr],
+  \label{eq:sbp}
+\end{equation}
+up to a constant factor and sign. $\star$ keeps the rows of occupied up sites and the columns of
+occupied down sites. The pairing matrix is
+\begin{equation}
+  f_{ij}(\boldsymbol n) = \frac{e^{-\lambda d(i,j)}}{\sum_{i'j'} e^{-\lambda d(i',j')}}
+  \sum_{\alpha=1}^{d} W_{i-j,\alpha}\, y^\uparrow_{i\alpha}(\boldsymbol n)\, y^\downarrow_{j\alpha}(\boldsymbol n).
+  \label{eq:fij}
+\end{equation}
+In the code: $y^\sigma_{i}$ are the trunk tokens $(i,\sigma)$, $\lambda$ is \code{alpha}, and
+$d = \dmodel$. $W_{i-j,\alpha}$ is the table \code{W} of the head, indexed there by $\bm r_j - \bm r_i$;
+that is the same table with its index reflected. With \code{complex=True} it is
+$W + iW_{\mathrm{imag}}$.
+
+For a fixed configuration with site-independent features, $y^\sigma_{i\alpha} = y^\sigma_\alpha$,
+the pairing matrix is translation invariant, $f_{ij} = f(\bm r_i - \bm r_j)$. The pair operator
+$\hat P = \sum_{ij} f_{ij}\,\hat c^\dagger_{i\uparrow}\hat c^\dagger_{j\downarrow}$ is then diagonal
+in momentum:
+\begin{equation}
+  \hat P = \sum_{\bm k} \tilde f_{\bm k}\, \hat b^\dagger_{\bm k}, \qquad
+  \tilde f_{\bm k} = \sum_{\bm r} f(\bm r)\, e^{-i\bm k\cdot\bm r}, \qquad
+  f(\bm r) = \frac1N\sum_{\bm k} \tilde f_{\bm k}\, e^{i\bm k\cdot\bm r},
+  \label{eq:pairft}
+\end{equation}
+and $|\Psi_\theta\rangle \propto \hat P^{N_e/2}|0\rangle$.
+
+\begin{lemma}[support]\label{lem:support}
+$|\Psi_\theta\rangle \propto |\Phi\rangle$ if and only if $\tilde f_{\bm k} \neq 0$ exactly for $\bm k \in S$.
+\end{lemma}
+\begin{proof}
+The $\hat b^\dagger_{\bm k}$ commute and square to zero, so
+$\hat P^{N_e/2}|0\rangle = (N_e/2)!\sum_{|A| = N_e/2}\bigl(\prod_{\bm k\in A} \tilde f_{\bm k}\bigr)\prod_{\bm k\in A} \hat b^\dagger_{\bm k}|0\rangle$,
+a sum over sets $A$ of $N_e/2$ momenta. Different $A$ occupy different up momenta, so these states
+are orthogonal. Hence $|\Psi_\theta\rangle \propto |\Phi\rangle$ if and only if the product over $A$
+is nonzero for $A = S$ and zero for every $A \neq S$. The first condition gives $\tilde f_{\bm k} \neq 0$
+on $S$. If also $\tilde f_{\bm k'} \neq 0$ for some $\bm k' \notin S$, then
+$A = (S\setminus\{\bm k\})\cup\{\bm k'\}$ has a nonzero product. Conversely, if the support is
+exactly $S$, only $A = S$ survives.
+\end{proof}
+
+\begin{lemma}[reality]\label{lem:real}
+$f(\bm r)$ is real for every $\bm r$ if and only if $\tilde f_{-\bm k} = \tilde f_{\bm k}^*$ for every $\bm k$. In
+particular the support of a real $f$ is inversion symmetric:
+$\operatorname{supp} \tilde f = -\operatorname{supp} \tilde f$.
+\end{lemma}
+\begin{proof}
+By \eqref{eq:pairft},
+$f^*(\bm r) = \frac1N\sum_{\bm k} \tilde f^*_{\bm k} e^{-i\bm k\cdot\bm r} = \frac1N\sum_{\bm k} \tilde f^*_{-\bm k} e^{i\bm k\cdot\bm r}$.
+Fourier coefficients are unique, so $f = f^*$ if and only if $\tilde f_{\bm k} = \tilde f^*_{-\bm k}$.
+\end{proof}
+
+\begin{lemma}[$S \neq -S$]\label{lem:asym}
+$S = -S$ if and only if $S_p + 2\bm\phi = S_p$, i.e.\ the sea is invariant under a shift by one
+grid step along the diagonal. This fails for every sea that stays one grid step away from the
+zone boundary.
+\end{lemma}
+\begin{proof}
+With $S_p = -S_p$ we have $-S = -S_p - \bm\phi = S_p - \bm\phi$, so $S = -S$ if and only if
+$S_p + \bm\phi = S_p - \bm\phi$. Represent $\bm p \in (-\pi, \pi]^2$ and let $\bm p^* \in S_p$
+maximise $p_x + p_y$. If $p^*_a + 2\phi_a \le \pi$ on both axes (no wrap), then $\bm p^* + 2\bm\phi$
+has a larger $p_x + p_y$ than any element of $S_p$, so it is not in $S_p$.
+\end{proof}
+
+\noindent The simplest case is a single ring. The occupied up momenta are
+$\nu \in \{-m+1, \dots, m\}$, centred at $\frac12$, and $-S = \{-m, \dots, m-1\}$: $\nu = m$ is
+occupied and $\nu = -m$ is not. The no-wrap condition holds for every lattice used here. The
+largest occupied $p_a/\pi$ against $1 - 2/L_a$ is $(0.63, 0.70)$ vs $(0.75, 0.80)$ on
+$8\times10$, at most $(0.75, 0.87)$ vs $(0.83, 0.87)$ on $12\times15$, and at most
+$(0.81, 0.85)$ vs $(0.88, 0.90)$ on $16\times20$, at every $t'$. With PBC the closed shell is
+centred at $\bm 0$, so $S = -S$, and a real $f$ works ($\tilde f = 1$ on $S$). The real sweep model
+confirms it on the PBC closed shell $4\times4$, $N_e = 10$: at $U = 0$ it reaches
+$E/N = -1.499995 \pm 0.000005$ against $-1.5$.
+
+\begin{proposition}\label{prop:complex}
+Under the spin APBC no real translation-invariant pairing matrix represents $|\Phi\rangle$:
+$f$ must have $\operatorname{Im} f \neq 0$, i.e.\ $\operatorname{Im} W_{i-j,\alpha} \neq 0$.
+\end{proposition}
+\begin{proof}
+If $f$ were real, lemmas \ref{lem:support} and \ref{lem:real} would give
+$S = \operatorname{supp} \tilde f = -\operatorname{supp} \tilde f = -S$, which contradicts
+lemma~\ref{lem:asym}.
+\end{proof}
+
+\noindent The proposition is about a fixed $f$. A real network makes $f_{ij}(\boldsymbol n)$ real
+for every configuration $\boldsymbol n$, backflow included, and so gives a real $\Psi_\theta$.
+The next statement covers every real $\Psi_\theta$, independently of the ansatz.
+
+\begin{corollary}[any real $\Psi_\theta$]\label{cor:real}
+Let $|\Psi_0\rangle$ be the normalised ground state. For every real normalised $\Psi_\theta$:
+\begin{enumerate}[leftmargin=1.6em, label=(\alph*)]
+  \item $\langle\Psi_\theta|\hat H|\Psi_\theta\rangle \ge \lambda_{\min}(\operatorname{Re} \hat H)$;
+  \item $|\langle\Psi_\theta|\Psi_0\rangle|^2 \le \frac12\bigl(1 + |\sum_{\boldsymbol n} \Psi_0(\boldsymbol n)^2|\bigr)$;
+  \item at $U = 0$, $\sum_{\boldsymbol n} \Phi(\boldsymbol n)^2 = 0$, so $|\langle\Psi_\theta|\Phi\rangle|^2 \le \frac12$.
+\end{enumerate}
+\end{corollary}
+\begin{proof}
+(a) $\hat H$ is Hermitian, so $\operatorname{Im} \hat H$ is antisymmetric in the configuration basis
+and $\Psi_\theta^{\mathsf T}(\operatorname{Im} \hat H)\Psi_\theta = 0$.
+(b) Write $\Psi_0 = a + ib$ with $a, b$ real. Then
+$|\langle\Psi_\theta|\Psi_0\rangle|^2 = (\Psi_\theta\cdot a)^2 + (\Psi_\theta\cdot b)^2 \le \lambda_{\max}(aa^{\mathsf T} + bb^{\mathsf T})$.
+This is the larger eigenvalue of the Gram matrix of $(a, b)$, namely
+$\frac12\bigl(1 + |\,\|a\|^2 - \|b\|^2 + 2i\,a\cdot b\,|\bigr)$, and
+$\|a\|^2 - \|b\|^2 + 2i\,a\cdot b = \sum_{\boldsymbol n} \Psi_0(\boldsymbol n)^2$.
+(c) $\sum_{\boldsymbol n} \Phi(\boldsymbol n)^2 = \langle\Phi^*|\Phi\rangle$, where $\Phi^*$ is the complex conjugate in the
+configuration basis. Conjugation maps $\hat c^\dagger_{\bm k} \to \hat c^\dagger_{-\bm k}$, so the up set of
+$\Phi^*$ is $-S \neq S$, and $\Phi^* \perp \Phi$.
+\end{proof}
+
+\noindent In numbers (\code{notes/spin\_apbc\_pairing\_kernel.md}):
+\begin{itemize}[leftmargin=1.6em]
+  \item Free fermions at $n = 0.8$: the best real energy lies $0.02$--$0.10$ per site above $E_0$.
+  \item ED, $3\times4$ and $4\times4$ with $N_e = 8$: the best real overlap$^2$ is $0.500$ at $U = 0$
+        and $0.52$ / $0.51$ at $U = -4$. It approaches 1 only at strong coupling, where on-site
+        pairs dominate and do not see a spin twist ($\bm\theta_\uparrow + \bm\theta_\downarrow = 0$).
+\end{itemize}
+
+\smallskip\noindent\textit{What the head needs.} \code{PairingHead(complex=True)}, with
+$W_{i-j,\alpha} = W + iW_{\mathrm{imag}}$ in \eqref{eq:fij}, can produce any complex $f(\bm r)$, so it is enough. The minimal choice,
+$\tilde f = 1$ on $S$, takes $\bm r$ in a fixed fundamental domain and gives
+\begin{equation}
+  f(\bm r) = \frac1N\sum_{\bm k\in S} e^{i\bm k\cdot\bm r}
+         = e^{i\bm\phi\cdot\bm r}\, g(\bm r), \qquad
+  g(\bm r) = \frac1N\sum_{\bm p\in S_p} e^{i\bm p\cdot\bm r},
+\end{equation}
+with $\bm r = \bm r_i - \bm r_j$ the displacement from the down to the up electron.
+$g$ is real because $S_p = -S_p$, so all of the complexity is the fixed phase
+$e^{i\bm\phi\cdot\bm r}$. Multiplying the kernel by $e^{-i\bm\phi\cdot\bm r}$, class by class, would
+let a real $W_{i-j,\alpha}$ suffice. That is optional, and the committed complex kernel is used instead:
+\begin{itemize}[leftmargin=1.6em]
+  \item it reproduces the free state to $3.7\times10^{-15}$ on $4\times4$ and to
+        $4.0\times10^{-12}$ on $8\times8$;
+  \item the $3\times4$ and $4\times4$ runs reach $E_0$ within $1.7\sigma$, with
+        $\langle T_{\bm d}\rangle = 1$ (``Checks done'').
+\end{itemize}
+
+\smallskip\noindent\textit{Remark: PBC open shells.} The same lemmas explain why a PBC open
+shell trains badly at $U = 0$. Take $3\times4$ with $N_e = 8$: the closed part $C = -C$ plus one
+electron per spin in the level $\{\bm q, -\bm q\}$, $\bm q = (2\pi/3, 0)$.
+\begin{itemize}[leftmargin=1.6em]
+  \item The $K = 0$ ground states include
+        $\hat b^\dagger_{\bm q}\prod_C \hat b^\dagger|0\rangle$, a pair state with support $C\cup\{\bm q\}$.
+        A complex $f$ represents it exactly.
+  \item That support is not inversion symmetric, so a real $f$ cannot (lemma~\ref{lem:real}).
+        A real $f$ reaches the real combination
+        $(\hat b^\dagger_{\bm q} + \hat b^\dagger_{-\bm q})\prod_C \hat b^\dagger|0\rangle$ only in the limit
+        $\tilde f_{\pm\bm q}/\tilde f_C = \epsilon \to 0$, with $E - E_0 \approx 5\epsilon^2$.
+  \item Computed: $E - E_0 = 4.9\times10^{-2}$, $4.5\times10^{-3}$ and $5.0\times10^{-4}$ for
+        $\epsilon = 0.1$, $0.03$ and $0.01$. That is the flat valley the PBC $U = 0$ runs stall in.
+\end{itemize}
+
+\paragraph{The stiffness.} The flux runs add a small charge twist $\delta$ to both spins:
+$\bm\theta_\uparrow = (\pi,\pi) + \delta$ and $\bm\theta_\downarrow = (-\pi,-\pi) + \delta$.
+$E(\delta)$ is even, and the trust checks and $\rho_s = (L_x^2/N)\,\mathrm{d}^2E/\mathrm{d}\delta_x^2$
+are unchanged.
+
+\par\medskip\noindent\begin{minipage}{\textwidth}
+\paragraph{Twist ranges at $n = 0.8$.} The largest $|\delta|$, in units of $\pi$, up to which the
+free ground state stays at $\bm K = (0,0)$, for a charge twist along $x$ / along $y$. In brackets:
+where the ground state already changes inside $\bm K = 0$ (several electrons move, momenta
+cancel), which matters too, since the ansatz is projected onto $K = 0$. A flux run uses
+$|\delta| \le 0.05$.
+\begin{center}\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+lattice & $N_e$ & $t' = -0.2$ & $t' = 0$ & $t' = +0.2$ \\
+\midrule
+$8\times10$  & 64  & \textbf{0.009} / \textbf{0.010} & any (0.240) / 0.604 (0.266) & \textbf{0.007} / 1.000 (\textbf{0.007}) \\
+$12\times15$ & 144 & 0.359 (0.108) / 0.143 & 0.068 / 0.132 & 0.139 / 0.183 \\
+$16\times20$ & 256 & 0.197 / 0.263 & 0.300 / 0.430 & 0.082 / 0.076 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}
+\par\noindent Free fermions ($U = 0$); ``any'': $\bm K$ never leaves $(0,0)$. Every lattice covers the flux window
+except $8\times10$ at $t' = \pm0.2$ (bold), so $8\times10$ is for $t' = 0$ only.
+
+\paragraph{What has to change in the code.} Rows marked $\ast$ are partly done in the uncommitted
+working tree (rectangles).
+\begin{center}\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.24\textwidth}>{\raggedright\arraybackslash}p{0.70\textwidth}@{}}
+\toprule
+file & change \\
+\midrule
+\code{foundation\_sbp.py} & none: the committed \code{PairingHead(complex=True)} is enough
+  (proposition~\ref{prop:complex}); the fixed phase $e^{-i\bm\phi\cdot\bm r}$ is optional. \\
+\code{twist.py}$^\ast$ & every twist of a run carries $\theta_s = (1, 1)$; \code{Twist} already
+  has the spin twist. \\
+\code{hamiltonian.py}$^\ast$ & $(L_x, L_y)$; \code{hubbard\_square\_twisted} already twists the
+  spins separately. \\
+\code{run\_fnqs.py}$^\ast$ & \code{--spin\_apbc}: the U sweep uses \code{hubbard\_square\_twisted}
+  and \code{MARCH(mode="complex")}; names carry \code{\_sapbc}. \\
+\code{warmstart.py}$^\ast$ & matches $L_x, L_y$ and the spin APBC. \\
+\code{observables*.py} & observables that move a single spin pick up $e^{\pm i\phi\cdot\bm R}$, which
+  must be divided out: \code{bonds}, \code{paircond}, \code{pair}, $S^+S^-$ in \code{spin},
+  \code{mixed}. Energy, currents, density, $S^z$, on-site pairs and translation are unaffected. \\
+\code{stiffness.py} & $\rho_s = (L_x^2/N)\,\mathrm{d}^2E/\mathrm{d}\delta_x^2$ on rectangles. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Checks done.}
+\begin{itemize}[leftmargin=1.6em]
+  \item Free fermions, $8\times10$, $12\times15$, $16\times20$: $\bm K = (0,0)$, pairs $(\bm k,-\bm k)$;
+        $F$ depends on the class only, and the masked kernel is real (both to $10^{-12}$).
+  \item ED, $3\times4$, $N_e = 8$: $E_0(U{=}-4) = -26.4512377065$, identical to charge APBC;
+        $\langle T_{\bm d}\rangle = 1$ at $U = 0$ and $-4$; $E(\delta)$ is even to $10^{-14}$.
+  \item ED, $4\times4$, $N_e = 8$ (spin APBC): the ground state is non-degenerate with
+        $\langle T_x\rangle = \langle T_y\rangle = 1$, i.e.\ $K = 0$, at $U = 0$ and $-4$.
+  \item VMC, \code{--spin\_apbc} sweep ($U = 0, -4$; 4 heads, 2 layers, 800 steps):
+        $3\times4$ and $4\times4$ with $N_e = 8$ reach $E_0$ within $1.7\sigma$, and
+        $\langle T_{\bm d}\rangle = 1$ to $3\times10^{-6}$.
+  \item The same sweep with PBC: $U = -4$ is as good ($\le 2.1\sigma$). At $U = 0$ the PBC open
+        shells ($N_e = 8$) stall $3\sigma$ above $E_0$ (remark above), while the PBC closed shell
+        ($4\times4$, $N_e = 10$) reaches it.
+\end{itemize}
 
 \section{Checking the two claims}
 \label{sec:repro}

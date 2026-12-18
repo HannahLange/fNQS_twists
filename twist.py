@@ -54,7 +54,7 @@ import math
 
 import numpy as np
 
-from hamiltonian import System
+from hamiltonian import System, lattice_dims
 
 
 # --------------------------------------------------------------------------- #
@@ -111,34 +111,40 @@ class Twist:
         return (tx + spin * sx, ty + spin * sy)
 
     def flux(self, L):
-        """The *charge* Peierls phase per bond, ``theta / L``, in radians: (phi_x, phi_y).
+        """The *charge* Peierls phase per bond, ``(theta_x / Lx, theta_y / Ly)``, in radians.
 
-        The twist is spread evenly over the L bonds of a row, which is the uniform
-        vector potential gauge.  This is what the conditioning vector is built from;
-        the Hamiltonian uses ``flux_of``, which resolves the two species.
+        The twist is spread evenly over the bonds of a row (x) or a column (y), which
+        is the uniform vector potential gauge.  ``L`` is the lattice: an int for the
+        L x L torus, or ``(Lx, Ly)`` for a rectangle, where the two axes have
+        different numbers of bonds to share their twist over.  This is what the
+        conditioning vector is built from; the Hamiltonian uses ``flux_of``, which
+        resolves the two species.
         """
+        Lx, Ly = lattice_dims(L)
         tx, ty = self.radians
-        return (tx / L, ty / L)
+        return (tx / Lx, ty / Ly)
 
     def spin_flux(self, L):
-        """The spin twist as a bond phase, ``theta_s / L``: the spin counterpart of ``flux``."""
+        """The spin twist as a bond phase, ``theta_s / L_axis``: the spin counterpart of ``flux``."""
+        Lx, Ly = lattice_dims(L)
         sx, sy = self.spin_radians
-        return (sx / L, sy / L)
+        return (sx / Lx, sy / Ly)
 
     def flux_of(self, L, spin):
-        """Species ``spin``'s own bond phase, ``(theta + spin theta_s) / L``.
+        """Species ``spin``'s own bond phase, ``(theta + spin theta_s) / L_axis``.
 
-        This is the phase ``hamiltonian_k`` puts on that species' bonds, and the
-        only place the spin twist enters the Hamiltonian.
+        This is the phase ``hubbard_square_twisted`` puts on that species' bonds, and
+        the only place the spin twist enters the Hamiltonian.
         """
+        Lx, Ly = lattice_dims(L)
         tx, ty = self.radians_of(spin)
-        return (tx / L, ty / L)
+        return (tx / Lx, ty / Ly)
 
     def couplings(self, L, conditioning="flux"):
         """The conditioning vector the network is handed for this twist.
 
         'flux' -- (cos phi_x, sin phi_x, cos phi_y, sin phi_y) with ``phi =
-            theta/L`` the **bond** flux, not the twist.  Smooth, so a twist
+            (theta_x/Lx, theta_y/Ly)`` the **bond** flux, not the twist.  Smooth, so a twist
             between the trained ones is meaningful, and periodic with exactly
             the period the Hamiltonian has: H depends on phi mod 2 pi, i.e. on
             theta mod 2 pi L.  Conditioning on ``cos theta`` instead would hand
@@ -218,9 +224,10 @@ class Twist:
         angles = (*self.theta_up, *self.theta_dn)
         if any(abs(a - round(a)) > 1e-9 or round(a) % 2 for a in angles):
             return None
+        Lx, Ly = lattice_dims(L)
         (ux, uy), (dx, dy) = self.theta_up, self.theta_dn
-        return (int(round(ux) // 2 * Nup + round(dx) // 2 * Ndn) % L,
-                int(round(uy) // 2 * Nup + round(dy) // 2 * Ndn) % L)
+        return (int(round(ux) // 2 * Nup + round(dx) // 2 * Ndn) % Lx,
+                int(round(uy) // 2 * Nup + round(dy) // 2 * Ndn) % Ly)
 
     def label(self):
         """A short human label: the twist, and what it does to the momentum grid."""
@@ -248,8 +255,12 @@ MODES = {
     "spin": ("theta_sx",),
     # small symmetric twists about theta = 0, for the curvature d2E/dtheta2 that is
     # the superfluid stiffness.  A charge twist, because that is what a phase
-    # gradient of the condensate is; `spin` is the spin-stiffness counterpart
-    "flux": ("theta_x, small and symmetric about 0",),
+    # gradient of the condensate is; `spin` is the spin-stiffness counterpart.
+    # Along x by default; `flux_axes` puts the same window along y, or along both
+    # (two cuts through the origin sharing the theta = 0 member), which a rectangle
+    # needs: there the x and y stiffnesses are different finite-size numbers, and
+    # one network learns both responses at once
+    "flux": ("theta_x and/or theta_y, small and symmetric about 0",),
     # the twists that are gauge transforms of PBC, one per momentum the ansatz can
     # reach: the up species alone is stepped by 2 pi, which moves K by 2 pi N_up / L
     # and leaves the Hamiltonian unitarily equal to the untwisted one.  This is the
@@ -345,8 +356,13 @@ def flux_twists(n_side, flux_max):
     return [round(j * step, 12) for j in range(-n_side, n_side + 1)]
 
 
+#: which twist components a 'flux' batch moves: 'x' (the square-lattice default, and
+#: every run made before rectangles), 'y', or 'xy' -- both cuts in one batch
+FLUX_AXES = ("x", "y", "xy")
+
+
 def build_twists(system, mode, values_a=None, values_b=None, n_twist=4, zones=1,
-                 L=None, Nup=None, flux_max=0.05):
+                 L=None, Nup=None, flux_max=0.05, flux_axes="x"):
     """The list of ``Twist`` a run trains over, PBC first.
 
     system    the one Hamiltonian of the run (``fNQS.hamiltonian.System``)
@@ -355,6 +371,9 @@ def build_twists(system, mode, values_a=None, values_b=None, n_twist=4, zones=1,
     values_b  theta_y values, for 'grid' only
     n_twist   how many uniform twists per 2 pi, when the values are not given
     zones     how many 2 pi zones of twist to cover (see ``uniform_twists``)
+    flux_axes mode 'flux' only: 'x', 'y' or 'xy' (see ``FLUX_AXES``).  'xy' is the
+              x window ``(delta, 0)`` followed by the y window ``(0, delta)``, the
+              shared ``(0, 0)`` once: ``2 (2 n_twist + 1) - 1`` twists
 
     (0, 0) is always in the batch and always first: it is the PBC point every
     other twist is read against, and the one that can be compared with the
@@ -377,10 +396,17 @@ def build_twists(system, mode, values_a=None, values_b=None, n_twist=4, zones=1,
              else [float(v) for v in values_a])
         if mode == "flux":
             if values_b is not None:
-                raise ValueError("mode 'flux' twists only theta_x")
+                raise ValueError("mode 'flux' takes one window, --values_a, and puts it "
+                                 "along the axes `flux_axes` names")
+            if flux_axes not in FLUX_AXES:
+                raise ValueError(f"flux_axes must be one of {FLUX_AXES}, got {flux_axes!r}")
             a = (flux_twists(n_twist, flux_max) if values_a is None
                  else [float(v) for v in values_a])
-            points = [(v, 0.0, 0.0, 0.0) for v in a]
+            points = []
+            if "x" in flux_axes:
+                points += [(v, 0.0, 0.0, 0.0) for v in a]
+            if "y" in flux_axes:
+                points += [(0.0, v, 0.0, 0.0) for v in a]
         elif mode == "x":
             if values_b is not None:
                 raise ValueError("mode 'x' twists only theta_x; use mode 'grid' for theta_y")

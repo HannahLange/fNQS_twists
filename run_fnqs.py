@@ -119,6 +119,25 @@ ever needs it (``TWIST_DEFAULT_GROUPS``).
         --from_phase_diagram states/fNQS_hopping_L8_Ne50_U8.0_t1.0_Nmc64_sbp16_4_6_lr0.005 \\
         --at 'tprime=0.2,tn=0.0'
     python stiffness.py
+
+Rectangles: --Lx/--Ly
+---------------------
+``--Lx 8 --Ly 10`` replaces ``--L`` for an Lx x Ly torus (sites s = y Lx + x, as
+tachys' ``square(shape=(Lx, Ly))`` orders them).  Everything named after the lattice
+says ``L8x10`` where a square says ``L8``, so no square run changes its name.  The
+twist is spread over the bonds that wind around its own direction: theta_x / Lx on
+every x bond, theta_y / Ly on every y bond, and the network is conditioned on those
+two bond fluxes.
+
+On a rectangle the x and y stiffnesses are different numbers, so a flux run twists
+both: ``--flux_axes xy`` (the default when Lx != Ly) puts the window along x and along
+y in ONE batch -- (delta, 0) and (0, delta), sharing theta = 0 -- so one network learns
+both responses.  ``current`` and ``current_full`` measure dE/dtheta_x and dE/dtheta_y
+at every twist, and ``stiffness.py`` fits each axis on its own cut,
+rho_s^a = (L_a^2 / N) d2E/dtheta_a^2.  The run directory carries ``_twxy``.
+
+    python run_fnqs.py --Lx 8 --Ly 10 --Ne 64 --U -4 --mode flux --n_twist 3 \\
+        --flux_max 0.05 --from_phase_diagram states/fNQS_U_L8x10_Ne64_... --at 'U=-4.0'
 """
 import argparse
 import dataclasses
@@ -150,8 +169,8 @@ from tachys_architectures import dwave_form_factor
 
 import warmstart
 from hamiltonian import (DEFAULT_GRID, MODES, TERM_GROUPS, System, build_systems, hubbard_square_pbc,
-                         hubbard_square_twisted, required_terms)
-from twist import Twist, build_twists
+                         hubbard_square_twisted, lattice_name, required_terms)
+from twist import FLUX_AXES, Twist, build_twists
 from foundation_sbp import foundation_spin_token_sbp, twisted_foundation_sbp
 
 #: the head this run's file stems are named after.  ``fNQS_det/run_fnqs_det.py``
@@ -269,6 +288,37 @@ EXPENSIVE = {"mixed"}
 #: groups do not qualify: 1/2 (S^+_i S^-_j + h.c.) needs amplitude ratios.
 DIAGONAL = {"density"}
 
+#: ``--spin_apbc``: the spin twist theta_s (units of pi) that makes the boundaries
+#: antiperiodic, theta_up = +theta_s and theta_dn = -theta_s.  Gauge-equivalent to charge
+#: APBC, but the up sea sits at +phi and the down sea at -phi, so the pairs are (k, -k)
+#: and the displacement-indexed pairing kernel can build them (with an imaginary part).
+SPIN_APBC = (1.0, 1.0)
+
+#: groups that move one spin species alone (S^+S^-, one-body and extended-pair terms,
+#: bond amplitudes).  Under the spin APBC their estimators pick up e^{+-i phi.R}, so they
+#: are not measured; density, on-site pairs, translation, the energy and the currents
+#: move nothing or an up-down pair together and are unaffected.
+SPIN_APBC_GAUGE_DEPENDENT = {"holespin", "holeholespin", "spin", "pair", "bonds", "paircond",
+                             "mixed"}
+
+
+def spin_apbc_twist(system):
+    """``system`` at the spin APBC, as the ``Twist`` its Hamiltonian is built from."""
+    return Twist(system=system, theta_sx=SPIN_APBC[0], theta_sy=SPIN_APBC[1])
+
+
+def spin_apbc_shell_gap(Lx, Ly, Ne, t, tprime):
+    """The free single-particle gap at the Fermi level of one species at the spin APBC.
+
+    Both species have the same spectrum (the down one is the mirror image), so this is
+    the closed-shell gap of the whole state; 0 means an open shell."""
+    m = Ne // 2
+    kx, ky = np.meshgrid((2 * np.arange(Lx) - SPIN_APBC[0]) * np.pi / Lx,
+                         (2 * np.arange(Ly) - SPIN_APBC[1]) * np.pi / Ly, indexing="ij")
+    band = np.sort((-2.0 * t * (np.cos(kx) + np.cos(ky))
+                    - 4.0 * tprime * np.cos(kx) * np.cos(ky)).ravel())
+    return float(band[m] - band[m - 1])
+
 
 # --------------------------------------------------------------------------- #
 #  Run bookkeeping                                                            #
@@ -341,6 +391,12 @@ def build_args():
 
     g = p.add_argument_group("lattice and the parameters every system shares")
     g.add_argument("--L", type=int, default=8, help="linear size of the L x L square lattice")
+    g.add_argument("--Lx", type=int, default=None,
+                   help="a rectangle instead: its side along x (a1).  Give --Lx and --Ly "
+                        "together; they override --L.  Names carry L{Lx}x{Ly} (a square "
+                        "keeps L{L}), sites are s = y Lx + x, and the twist theta_x is "
+                        "spread over the Lx bonds of a row, theta_y over the Ly of a column")
+    g.add_argument("--Ly", type=int, default=None, help="the rectangle's side along y (a2)")
     g.add_argument("--Ne", type=int, default=56, help="number of electrons")
     g.add_argument("--U", type=float, default=8.0,
                    help="on-site interaction, when --mode does not vary it")
@@ -408,9 +464,18 @@ def build_args():
                         "across the whole lattice).  Small because the stiffness is the "
                         "curvature *at* theta = 0; large enough that the current slope is "
                         "resolved.  stiffness.py's docstring has the error table")
+    g.add_argument("--flux_axes", choices=FLUX_AXES, default=None,
+                   help="which twist the window is put along: 'x', 'y', or 'xy' for both in "
+                        "one batch -- the x cut (delta, 0) and the y cut (0, delta), sharing "
+                        "theta = 0, so 2(2N+1)-1 twists.  Both components of dE/dtheta are "
+                        "measured at every twist either way, and stiffness.py fits each axis "
+                        "off its own cut.  Default: 'x' on a square lattice (by symmetry the "
+                        "y response is the same, and every earlier run is this), 'xy' on a "
+                        "rectangle, whose x and y stiffnesses differ.  Anything but 'x' is "
+                        "named in the run directory (_twxy, _twy)")
     g.add_argument("--conditioning", choices=("flux", "angle"), default="flux",
                    help="what the network is told the twist is: 'flux' is (cos, sin) of the "
-                        "per-bond flux theta/L, 'angle' the bare theta/pi")
+                        "per-bond flux (theta_x/Lx, theta_y/Ly), 'angle' the bare theta/pi")
     g.add_argument("--from_phase_diagram", type=str, default=None, metavar="RUN_DIR",
                    help="warm start from a trained foundation run: its directory, the one "
                         "holding foundation.json -- e.g. a --mode hopping sweep over the t'/t_n "
@@ -462,6 +527,18 @@ def build_args():
                         "(W + i W_imag). Off by default -- W_imag is not zero-initialised, so "
                         "the state would be complex from step 0 and the run would no longer "
                         "start at the trained state")
+    g.add_argument("--spin_apbc", action="store_true",
+                   help="antiperiodic boundaries as a spin twist: theta_up = (pi, pi), theta_dn "
+                        "= (-pi, -pi) in the uniform gauge, the same physics as charge APBC "
+                        "(they differ by a 2 pi gauge twist of the down spins) but with "
+                        "(k, -k) pairs, which the displacement-indexed pairing kernel can "
+                        "build.  A sweep then uses the twisted Hamiltonian, a complex "
+                        "pairing kernel (--complex_pairing 1, implied) and the complex "
+                        "optimizer; a flux run puts its charge twists on top of the spin "
+                        "APBC and warm starts only from a --spin_apbc sweep.  Observables "
+                        "that move one spin species alone carry the gauge phase and are "
+                        "not measured (see SPIN_APBC_GAUGE_DEPENDENT).  Names carry _sapbc. "
+                        "See fNQS_twist_tests/notes/spin_apbc_pairing_kernel.md")
     g.add_argument("--add_pairing_bias", type=int, default=0, help="add the d-wave pairing bias if 1")
 
     g = p.add_argument_group("optimization and measurement")
@@ -503,7 +580,7 @@ def build_args():
                         "axis and the diagonal (22 displacements of 64 at L=8), leaving the "
                         "rest NaN; the one-body g(R) -- what n(k) and the BCS gap fit need -- "
                         "is measured at every displacement either way. Default: cheap for "
-                        "L > 8, the full map for L <= 8 (since 2026-12-15). The displacement "
+                        "N = Lx Ly > 64, the full map up to 8x8 (since 2026-12-15). The displacement "
                         "loop is what 'pair' costs and it grows as N^2: about 5 min of a "
                         "~6.5 min system at L=8, ~1 h per system at L=12 on 4 H100s. Phi "
                         "survives cheap, over fewer shells; --no-pair_cheap forces the full "
@@ -633,10 +710,24 @@ def main():
     # built on rather than a None.  --mode flux builds twists and has no grid at all.
     if args.grid is None:
         args.grid = DEFAULT_GRID.get(args.mode, "axes")
-    # --pair_cheap unset: cheap above L = 8, where the full map's N^2 cost runs to an hour
-    # per system; resolved here so the manifest records what was measured
+    # the lattice: --L for a square, --Lx/--Ly for a rectangle.  Both or neither, so a
+    # lone --Ly cannot quietly pair itself with --L's default of 8
+    if (args.Lx is None) != (args.Ly is None):
+        raise SystemExit("--Lx and --Ly go together: a rectangle needs both sides "
+                         "(use --L alone for a square)")
+    Lx, Ly = (args.L, args.L) if args.Lx is None else (args.Lx, args.Ly)
+    dims, lname = (Lx, Ly), lattice_name((Lx, Ly))
+    # --flux_axes unset: x on a square (the response is isotropic, and every earlier flux
+    # run is x only), both on a rectangle, where the two stiffnesses differ
+    if args.flux_axes is None:
+        args.flux_axes = "x" if Lx == Ly else "xy"
+    elif args.mode != "flux":
+        raise SystemExit("--flux_axes says where --mode flux puts its twists; a coupling "
+                         "sweep has none")
+    # --pair_cheap unset: cheap above 8 x 8 (N = 64), where the full map's N^2 cost runs
+    # to an hour per system; resolved here so the manifest records what was measured
     if args.pair_cheap is None:
-        args.pair_cheap = args.L > 8
+        args.pair_cheap = Lx * Ly > 64
     if args.from_phase_diagram and not args.at:
         raise SystemExit("--from_phase_diagram needs --at: a sweep holds many trained points "
                          "and the twisted run sits at exactly one of them, e.g. "
@@ -653,7 +744,8 @@ def main():
                          "would fold that point's conditioning into every system of this one")
     if flux:
         if args.values_b is not None:
-            raise SystemExit("--mode flux twists theta_x only; --values_b has nothing to sweep")
+            raise SystemExit("--mode flux takes one window, --values_a, and puts it along "
+                             "--flux_axes; --values_b has nothing to sweep")
         if args.couplings != "physical":
             raise SystemExit("--mode flux conditions the network on the twist, not on couplings "
                              "extracted from the Hamiltonian; --couplings auto does not apply")
@@ -662,9 +754,18 @@ def main():
                   "stiffness is a\n        small difference between large energies; starting "
                   "from the trained state at this\n        point of the phase diagram is "
                   "normally what you want (see warmstart.py).\n", flush=True)
-    elif args.phase_hidden or args.complex_pairing:
+    elif args.phase_hidden or (args.complex_pairing and not args.spin_apbc):
         raise SystemExit("--phase_hidden and --complex_pairing belong to the complex wavefunction "
                          "of --mode flux; a coupling sweep's state is real")
+    if args.spin_apbc:
+        # the spin-APBC ground state is complex in the uniform gauge and no real pairing
+        # kernel can hold it (spin_apbc_pairing_kernel.md), so the imaginary part is on
+        if not args.complex_pairing:
+            print("  --spin_apbc: the pairing kernel is complex (--complex_pairing 1)", flush=True)
+        args.complex_pairing = 1
+        if args.couplings != "physical":
+            raise SystemExit("--spin_apbc conditions on the physical couplings; --couplings auto "
+                             "reads them off a real operator template and does not apply")
     if args.measure_only:
         if not args.load_checkpoint:
             raise SystemExit("--measure_only needs --load_checkpoint: there is nothing to "
@@ -672,7 +773,7 @@ def main():
         if args.skip_observables:
             raise SystemExit("--measure_only and --skip_observables ask for opposite things")
 
-    L, Ne, N = args.L, args.Ne, args.L * args.L
+    Ne, N = args.Ne, Lx * Ly
     d_model = args.nhead * args.f
 
     # ---- the batch -----------------------------------------------------------
@@ -686,7 +787,13 @@ def main():
         system = System.create(U=args.U, t=args.t, tprime=args.tprime, tn=args.tn,
                                V=args.V, Vd=args.Vd)
         systems = build_twists(system, "flux", values_a=args.values_a,
-                               n_twist=args.n_twist, flux_max=args.flux_max)
+                               n_twist=args.n_twist, flux_max=args.flux_max,
+                               flux_axes=args.flux_axes)
+        if args.spin_apbc:
+            # the charge window sits on top of the spin APBC: theta_s is the same for
+            # every twist, so the standardiser maps its conditioning slots to 0
+            systems = [dataclasses.replace(tw, theta_sx=SPIN_APBC[0], theta_sy=SPIN_APBC[1])
+                       for tw in systems]
         varied = ()
         # the stem is the fNQS/NQS one with the twist inserted after the Hamiltonian,
         # so everything before _Nmc still names the physics; the per-twist training
@@ -708,6 +815,16 @@ def main():
     # which is nonzero in every system and so is named only when it is the sweep);
     # a twist's label takes no argument
     labels = [m.label() for m in systems] if flux else [m.label(varied) for m in systems]
+    if args.spin_apbc:
+        # the point of the spin APBC is a closed shell; an open one is refused here
+        hoppings = sorted({(m.system.t, m.system.tprime) if flux else (m.t, m.tprime)
+                           for m in systems})
+        for t_, tp_ in hoppings:
+            gap = spin_apbc_shell_gap(Lx, Ly, Ne, t_, tp_)
+            print(f"  spin APBC: free shell gap {gap:.4f} at t = {t_:g}, t' = {tp_:g}", flush=True)
+            if not gap > 1e-9:
+                raise SystemExit(f"--spin_apbc: Ne = {Ne} on {Lx} x {Ly} is an open shell at "
+                                 f"t = {t_:g}, t' = {tp_:g} (free gap {gap:.1e})")
 
     # The warm start is validated HERE, before a single array is allocated: loading
     # the manifest costs milliseconds and building the model costs minutes, and a
@@ -717,7 +834,12 @@ def main():
     if args.from_phase_diagram:
         src_manifest = warmstart.load_manifest(args.from_phase_diagram)
         src_system = warmstart.pick_system(src_manifest, warmstart.parse_at(args.at))
-        warmstart.check_matches(src_manifest, src_system, system, L, Ne)
+        warmstart.check_matches(src_manifest, src_system, system, dims, Ne)
+        if bool(src_manifest.get("spin_apbc", False)) != args.spin_apbc:
+            raise SystemExit("--spin_apbc must match the trained state: the source run "
+                             + ("has" if src_manifest.get("spin_apbc") else "does not have")
+                             + " the spin APBC, this run "
+                             + ("does" if args.spin_apbc else "does not"))
         print(f"\nwarm start: {args.from_phase_diagram}")
         print("  at " + ", ".join(f"{k}={src_system[k]:g}" for k in
                                   ("U", "t", "tprime", "tn", "V", "Vd") if k in src_system)
@@ -749,7 +871,10 @@ def main():
     # named: a flux run and a sweep must never share a stem
     phase = f"_ph{args.phase_hidden}" if (flux and args.phase_hidden) else ""
     cpx = "_cpx" if (flux and args.complex_pairing == 1) else ""
-    suffix = (f"_Nmc{M}_{HEAD_TAG}{ext}{args.nhead}_{args.f}_{args.num_layers}"
+    # the spin APBC is a different boundary condition, so it is named: such a run
+    # must never share a directory or a stem with the periodic one
+    sapbc = "_sapbc" if args.spin_apbc else ""
+    suffix = (f"{sapbc}_Nmc{M}_{HEAD_TAG}{ext}{args.nhead}_{args.f}_{args.num_layers}"
               f"{phase}{cpx}_lr{args.eta}")
     # The Nmc an observable file stem carries is the number of chains that file was
     # *measured* on, because that is what plot_nqs.py turns the stored variances
@@ -773,9 +898,9 @@ def main():
                 f"int(0.25 * {local}) = {int(0.25 * local)}, which does not divide {local}. "
                 f"Use {4 * n_devices * (local // 4)} or {4 * n_devices * (local // 4 + 1)} "
                 f"chains instead.")
-    obs_suffix = (f"_Nmc{M_measure}_{HEAD_TAG}{ext}"
+    obs_suffix = (f"{sapbc}_Nmc{M_measure}_{HEAD_TAG}{ext}"
                   f"{args.nhead}_{args.f}_{args.num_layers}{phase}{cpx}_lr{args.eta}")
-    stems = [f"L{L}_Ne{Ne}_{tag}{obs_suffix}" for tag in tags]
+    stems = [f"{lname}_Ne{Ne}_{tag}{obs_suffix}" for tag in tags]
 
     # One network, one directory, named for the run and not for any of its
     # systems.  Everything the run produces goes in it: the shared checkpoint, the
@@ -786,10 +911,13 @@ def main():
     # from the directory name rather than stamping a value that is not the run's.
     # runs.py's ``run_dir`` mirrors this, so change both together.
     shared_U = "" if "U" in varied else f"_U{args.U}"
+    # a flux run along anything but x says so: an x-only and an xy run of the same
+    # Hamiltonian are different batches and must not share a directory
+    axes_tag = "" if (not flux or args.flux_axes == "x") else f"_tw{args.flux_axes}"
     model_dir = os.path.join(
         "states",
-        f"fNQS_flux_L{L}_Ne{Ne}_{system.tag}{suffix}" if flux else
-        f"fNQS_{args.mode}_L{L}_Ne{Ne}{shared_U}_t{args.t}{suffix}")
+        f"fNQS_flux_{lname}_Ne{Ne}_{system.tag}{axes_tag}{suffix}" if flux else
+        f"fNQS_{args.mode}_{lname}_Ne{Ne}{shared_U}_t{args.t}{suffix}")
     energy_files = [f"energy_{tag}.npy" for tag in energy_tags]
 
     # which members the optimizer is to leave alone.  Resolved here, against the tags
@@ -809,6 +937,8 @@ def main():
         print(f"  one Hamiltonian: {system.label()}  (U={system.U:g}, t={system.t:g})")
         if system.renormalised:
             print(f"    a nonzero t_n renormalised it off the bare U={args.U:g}, t={args.t:g}")
+    print(f"  lattice {Lx} x {Ly} (N = {N}), Ne = {Ne}"
+          + (f";  twists along {args.flux_axes}" if flux else ""))
     print(f"  one shared network, in {model_dir}")
     for i, (label, stem) in enumerate(zip(labels, stems)):
         print(f"  {i}: {label:<46} {stem}")
@@ -835,14 +965,18 @@ def main():
     print(f"template terms emitted in every {member[:-1]}: {', '.join(sorted(terms))}"
           + (f"   (dropped, zero throughout: {', '.join(dropped)})" if dropped else ""),
           flush=True)
-    H = combine_systems([hubbard_square_twisted(L, tw, terms=terms) for tw in systems]
+    # --spin_apbc: a sweep's systems sit at the spin APBC, which is a twist of the
+    # template with every hopping complex; a flux run's twists already carry it
+    H = combine_systems([hubbard_square_twisted(dims, tw, terms=terms) for tw in systems]
                         if flux else
-                        [hubbard_square_pbc(L, s, terms=terms) for s in systems], M)
+                        [hubbard_square_twisted(dims, spin_apbc_twist(s), terms=terms)
+                         for s in systems] if args.spin_apbc else
+                        [hubbard_square_pbc(dims, s, terms=terms) for s in systems], M)
 
     if flux:
         # the network is conditioned on the twist, not on the couplings: every member
         # of this batch has the same Hamiltonian and only the boundary condition moves
-        per_system = np.stack([tw.couplings(L, args.conditioning) for tw in systems])
+        per_system = np.stack([tw.couplings(dims, args.conditioning) for tw in systems])
         coupling_names = Twist.coupling_names(args.conditioning)
         system_couplings = jnp.asarray(np.repeat(per_system, M, axis=0))
     elif args.couplings == "physical":
@@ -867,7 +1001,7 @@ def main():
 
     # ---- state, model, sampler ----------------------------------------------
     key = jax.random.key(args.seed)
-    lattice = square(shape=(L, L))
+    lattice = square(shape=(Lx, Ly))
 
     key, subkey = jax.random.split(key)
     initial_occupations, *_ = init_config_spinful(key=subkey, Ne=Ne, Ns=N, N_mc=N_mc)
@@ -887,6 +1021,8 @@ def main():
         film_hidden=args.film_hidden, film_every_layer=bool(args.film_every_layer),
         **({"phase_hidden": args.phase_hidden or None,
             "complex_pairing": bool(args.complex_pairing)} if flux else {}),
+        # a spin-APBC sweep: the plain foundation model with the complex kernel
+        **({"complex": True} if (args.spin_apbc and not flux) else {}),
         # Precision, as in Emery_Project/phase_diagram/main.py.  Only two things
         # are float32 there: `dtype`, which sets the geometric constants and the
         # pairing prior, and `WaveFunction.dtype` below -- `sample` and
@@ -907,7 +1043,8 @@ def main():
     lr_schedule = lambda step: args.eta
     # mode="complex" under --mode flux: log psi has a phase there and the optimizer
     # has to differentiate both of its parts.  The parameters stay real either way.
-    optimizer = MARCH(diag_shift=1e-4, mode="complex" if flux else "real", dtype=jnp.float64)
+    optimizer = MARCH(diag_shift=1e-4, mode="complex" if (flux or args.spin_apbc) else "real",
+                      dtype=jnp.float64)
 
     # ---- resume, or burn in --------------------------------------------------
     start_step, opt_state, remaining_steps = 0, None, args.N_steps
@@ -931,12 +1068,15 @@ def main():
             # batch is this run's twists; only the weights come from there, and
             # warmstart.py says exactly what is and is not taken.
             src_model, src_table = warmstart.source_model(
-                src_manifest, L, Ne, num_layers=args.num_layers, d_model=d_model,
+                src_manifest, dims, Ne, num_layers=args.num_layers, d_model=d_model,
                 num_heads=args.nhead, film_hidden=args.film_hidden,
                 film_every_layer=bool(args.film_every_layer),
-                pair_form=dwave_form_factor(lattice) if args.add_pairing_bias == 1 else None)
+                pair_form=dwave_form_factor(lattice) if args.add_pairing_bias == 1 else None,
+                # a spin-APBC sweep was trained with the complex kernel (W_imag), which
+                # transfer() then copies into this run's own complex kernel
+                **({"complex": True} if args.spin_apbc else {}))
             src_params, src_step = warmstart.load_params(
-                args.from_phase_diagram, src_model, src_table, L, Ne, step=args.from_step)
+                args.from_phase_diagram, src_model, src_table, dims, Ne, step=args.from_step)
             params, report = warmstart.transfer(
                 wf.params, src_params, warmstart.conditioning_at(src_table, src_system))
             if report["mismatched"]:
@@ -965,7 +1105,10 @@ def main():
                            "is the batch-wide curve it was optimized on, and each system's own "
                            "curve is its energy_file here.",
                    "mode": args.mode, "grid": args.grid,
-                   "L": L, "Ne": Ne,
+                   # "L" only for a square, so that a reader not yet taught about
+                   # rectangles fails loudly on one instead of using the wrong side;
+                   # "Lx"/"Ly" always (hamiltonian.lattice_dims reads either)
+                   **({"L": Lx} if Lx == Ly else {}), "Lx": Lx, "Ly": Ly, "Ne": Ne,
                    "n_systems": n_systems, "N_mc_per_system": M, "N_mc": N_mc,
                    "N_mc_measure": M_measure,
                    # how the measurement samples were drawn (see --measure_layout): 'batch'
@@ -1000,6 +1143,9 @@ def main():
                    "coupling_names": list(coupling_names),
                    "checkpoint": "checkpoints",
                    "energy_total": CheckpointRun.TOTAL_FILE,
+                   # the spin APBC, only when on, so that a periodic run's manifest is
+                   # what it always was
+                   **({"spin_apbc": True, "theta_s": list(SPIN_APBC)} if args.spin_apbc else {}),
                    # --mode flux: the batch is twists over ONE Hamiltonian, so the
                    # Hamiltonian is named once here and each entry carries its twist.
                    # stiffness.py reads these keys; so does fNQS_k's own flux run,
@@ -1007,6 +1153,7 @@ def main():
                    **({"kind": "twist", "conditioning": args.conditioning,
                        "complex_pairing": bool(args.complex_pairing),
                        "flux_max": args.flux_max, "n_twist": args.n_twist,
+                       "flux_axes": args.flux_axes,
                        "warm_start": args.from_phase_diagram, "warm_start_at": args.at,
                        "system": {f.name: getattr(system, f.name)
                                   for f in dataclasses.fields(system)},
@@ -1015,7 +1162,9 @@ def main():
                    # a manifest by that key, and a twist is this run's batch member
                    "systems": [{"index": i, "stem": stem, "energy_file": energy_file,
                                 "label": label, "tag": tag,
-                                **({"theta_x": m.theta_x, "theta_y": m.theta_y} if flux else
+                                **({"theta_x": m.theta_x, "theta_y": m.theta_y,
+                                    **({"theta_sx": m.theta_sx, "theta_sy": m.theta_sy}
+                                       if args.spin_apbc else {})} if flux else
                                    {f.name: getattr(m, f.name) for f in dataclasses.fields(m)}),
                                 "couplings": list(map(float, row))}
                                for i, (m, label, tag, stem, energy_file, row)
@@ -1089,6 +1238,17 @@ def main():
     #            which at strong coupling (acceptance ~7% at |U| = 10) 2 sweeps did
     #            not undo.
     groups = TWIST_OBSERVABLES if flux else OBSERVABLES
+    if args.spin_apbc:
+        # in the spin-APBC gauge a group that moves one species alone reads a gauge
+        # phase e^{+-i phi.R}, not the physical correlation: those are not measured, and
+        # the sweep's energy is that of its own (twisted) Hamiltonian
+        refused = (set(args.measure_only or ()) | set(args.measure_groups or ())) \
+            & SPIN_APBC_GAUGE_DEPENDENT
+        if refused:
+            raise SystemExit(f"{sorted(refused)} move one spin species alone and carry the "
+                             "spin-APBC gauge phase; they are not measured under --spin_apbc")
+        groups = {name: (calculate_twist_energy if (name == "energy" and not flux) else fn)
+                  for name, fn in groups.items() if name not in SPIN_APBC_GAUGE_DEPENDENT}
     # a sweep measures everything but the expensive group; a twist run measures the two
     # groups its stiffness is fitted from -- see TWIST_DEFAULT_GROUPS
     wanted = ([name for name in groups if name in TWIST_DEFAULT_GROUPS] if flux else
@@ -1136,6 +1296,8 @@ def main():
                 extra = {"twist": s} if name in NEEDS_TWIST else {}
                 if name in NEEDS_CONDITIONING:
                     extra["conditioning"] = args.conditioning
+            elif args.spin_apbc and name == "energy":
+                extra = {"twist": spin_apbc_twist(s)}
             else:
                 extra = {"system": s} if name in NEEDS_SYSTEM else {}
             if stacked:
@@ -1155,7 +1317,7 @@ def main():
                 extra["cheap"] = args.pair_cheap
             # run=: the network's own directory name, so the file lands in
             # results/<this network>/<observable>/ and never in a sweep's way
-            *_, sub = groups[name](L, L, sub, wf, action, subkey, filename=stem,
+            *_, sub = groups[name](Lx, Ly, sub, wf, action, subkey, filename=stem,
                                    run=os.path.basename(model_dir), **extra)
         return key
 

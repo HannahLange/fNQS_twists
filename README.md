@@ -144,77 +144,86 @@ Things that bite:
 
 ---
 
-## In progress: rectangular lattices with an antiperiodic base twist
+## In progress: rectangular lattices with a spin APBC
+
+Decided 2026-12-17; the specification is §8 of `fNQS_twist_tests/notes/fnqs_architecture.pdf`.
+**`--spin_apbc` is implemented, uncommitted** (2026-12-17), on top of the uncommitted rectangle
+support (`--Lx/--Ly`, per-axis flux) in `hamiltonian.py`, `twist.py`, `run_fnqs.py`,
+`observables*.py`, `warmstart.py`, `exact.py`, `stiffness.py`. Without the flag the driver
+reproduces the committed version **byte for byte**. Checked on a 4×4 sweep plus a warm-started
+flux run, all 55 output `.npy` files, with `XLA_FLAGS=--xla_gpu_deterministic_ops=true`; without
+that flag even two runs of the committed code differ from step 1 on.
 
 **Goal:**
-- **Systems:** 8×10 with Ne = 64 and 12×15 with Ne = 144, i.e. 20% doping, t′ = 0, closed shells.
+- **Systems:** 8×10 with Ne = 64, 12×15 with Ne = 144 and 16×20 with Ne = 256 (n = 0.8).
 - **Sweeps:** U = −0.1, −1, …, −12.
-- **Flux runs:** U = −0.1, −2, −4, −6, with `--flux_max 0.05`, about the base twist **θ_b = (π, −5π)**.
+- **Flux runs:** U = −0.1, −2, −4, −6, with `--flux_max 0.05`.
 
-**Why −5π.** The base twist must be antiperiodic for the shell to be closed. The Hamiltonian
-must stay translation invariant, so it uses the uniform gauge; **a seam gauge is not
-acceptable**. In the uniform gauge the momentum label of the free closed shell is
-−Ne/2 mod L (convention: T_d eigenvalue e^{+iK·d}, as in `fNQS_k`'s projector
-P = (1/N) Σ_d e^{−iK·d} T_d):
+**Spin APBC: θ↑ = (π, π), θ↓ = (−π, −π), in the uniform gauge.**
+- It differs from charge APBC by a 2π twist of the down spins, which is a gauge transformation,
+  so the physics is identical.
+- In this gauge the up sea is centred at +π/L and the down sea at −π/L. The pairs are (k, −k),
+  so Q = 0 and K = 0, which the `PairingHead` can build.
+- With charge APBC in the uniform gauge the pairs would carry Q = 2π/L, which the head cannot build.
+- The flux runs add a charge twist δ to both spins; E(δ) is even.
 
-| lattice | label at (π, π) |
-|---|---|
-| 8×10 | (0, 8) |
-| 12×15 | (0, 3) |
-| 16×20 | (0, 12) |
+Twist ranges at (π, π), for free fermions. Each entry is the largest |δ|/π up to which the
+ground state stays at K = (0, 0), for a charge twist along x / along y. In brackets: an earlier
+change of the ground state inside K = 0, which also matters for the K-projected ansatz.
+A flux run needs |δ| ≤ 0.05.
 
-Each 2π step of θ shifts the label by Ne. **θ = (π, −5π) gives label (0, 0) on all three**,
-with an identical spectrum. This was checked numerically.
+| lattice | Ne | t′ = −0.2 | t′ = 0 | t′ = +0.2 |
+|---|---|---|---|---|
+| 8×10 | 64 | **0.009 / 0.010** | any (0.240) / 0.604 (0.266) | **0.007** / 1.000 (**0.007**) |
+| 12×15 | 144 | 0.359 (0.108) / 0.143 | 0.068 / 0.132 | 0.139 / 0.183 |
+| 16×20 | 256 | 0.197 / 0.263 | 0.300 / 0.430 | 0.082 / 0.076 |
 
-**Why the current ansatz cannot represent it.** In the uniform gauge the momenta stay
-k = 2πn/L, but the occupied sea is centred at n = θ_b/2π, a half-integer. So the partner of
-k is Q − k, with **pair momentum Q = 2θ_b/L**. The total momentum is K = N_↓·Q ≡ 0; that is
-what −5π buys. But each pair carries Q, and the `PairingHead` kernel depends only on the
-displacement class, so it builds only (k, −k) pairs. This holds for *any* antiperiodic
-uniform-gauge run, 8×8 included. The small flux twists about θ = 0 never hit this, because
-there the sea stays centred at 0.
+8×10 fails the window at t′ = ±0.2, so it is t′ = 0 only. These come from a free-fermion scan
+(2026-12-17): the occupied sets of both spins at ±(π, π) + δ, with K from their momentum sums.
 
-**The fix: a fixed mask on the pairing matrix**, with φ = θ_b/L:
+**What `--spin_apbc` does** (`run_fnqs.py`, `warmstart.py`, `stiffness.py`):
+- the sweep's Hamiltonians are `hubbard_square_twisted` at θ_s = (1, 1); every flux twist
+  carries the same θ_s;
+- the pairing kernel is complex (`--complex_pairing 1` is forced) and MARCH runs `mode="complex"`;
+- names carry `_sapbc`, and the manifest records `spin_apbc` and `theta_s`;
+- refused: open shells (free-shell check), `--couplings auto`, and a warm start whose source
+  differs in `spin_apbc`;
+- observables that move one spin alone carry a gauge phase e^{±iφ·R}, so they are **skipped**,
+  not corrected: `spin`, `holespin`, `holeholespin`, `pair`, `bonds`, `paircond`, `mixed`;
+- `stiffness.py`: the free reference uses the band shifted by θ_s (checked against finite
+  differences to 1e-7).
 
-    F_Q[s, t] = e^{iQ·r_t} · e^{−iφ·c(t−s)} · F_net[s, t],     c ∈ [0, Lx) × [0, Ly)
+Why the kernel must be complex: a formal proof in §8 of the pdf (S ≠ −S, lemmas 1–3,
+proposition 4, corollary 5), with numbers in `fNQS_twist_tests/notes/spin_apbc_pairing_kernel.md`.
+The committed `PairingHead(complex=True)` is enough; `foundation_sbp.py` is unchanged.
 
-- (a) multiply the kernel table class by class by e^{−iφ·c}; this makes it complex. The Pallas
-  pairing kernel handles a complex K (`pallas/pairing_kernel.py:62`).
-- (b) add i Q·Σ_{↓ electrons} r_j to log ψ; this factor comes out of the determinant.
+**Tests** (A6000, 4 heads, 2 layers, U = 0 and −4 in one batch, 800 steps, 4096-sample
+measurement):
 
-There are no new parameters. Translating every site by d multiplies the determinant by
-e^{iQ·d·N_↓} = 1, so ⟨T_d⟩ = 1 still holds. This was verified for 8×10 and 12×15 at
-t′ = −0.2, 0 and +0.2, with g the real free pair function: the masked F has rank N_↓ and
-row and column spaces equal to the occupied subspace, to 1e-14. Q comes from θ_b only; the
-small δ of a flux run stays with the phase head.
+| run | U = 0: E/N vs ED | U = −4: E/N vs ED |
+|---|---|---|
+| 3×4, Ne = 8, spin APBC | −1.609479(2) vs −1.609476 | −2.204207(96) vs −2.204270 |
+| 4×4, Ne = 8, spin APBC | −1.414212(2) vs −1.414214 | −1.773066(87) vs −1.773009 |
+| 3×4, Ne = 8, PBC (open shell at U = 0) | −1.499654(120) vs −1.5 (+2.9σ) | −2.159213(124) vs −2.159152 |
+| 4×4, Ne = 8, PBC (open shell at U = 0) | −1.249402(190) vs −1.25 (+3.2σ) | −1.682206(125) vs −1.682471 (+2.1σ) |
+| 4×4, Ne = 10, PBC (closed shell) | −1.499995(5) vs −1.5 | −2.045452(205) vs −2.045850 (+1.9σ) |
 
-**Changes still to make. Nothing is implemented yet.**
-1. Rectangular lattices:
-   - `run_fnqs.py`: `--Lx/--Ly`, keeping `--L` for square lattices; names like `L8x10`
-     (square lattices keep `L8`); `N = Lx·Ly`; `square(shape=(Lx, Ly))`.
-   - `hamiltonian.py`: the builders, `_bonds` and `current_operator` take (Lx, Ly); the current's bond factor is δ_axis/L_axis.
-   - `twist.py`: bond flux (θx/Lx, θy/Ly); the same per-axis change in `observables_twist.dcouplings_dtheta`.
-   - `observables.py`: gets (Lx, Ly) instead of (L, L).
-   - `warmstart.py`: matches on Lx, Ly and θ_b.
-   - `stiffness.py`: the Lx² normalisation and name parsing, also in `runs.py` and the plot scripts.
-2. `--base_twist TX TY` (units of π), refused unless e^{iQ·N_σ} = 1:
-   - the U sweep then also uses `hubbard_square_twisted` at θ_b;
-   - flux runs use θ_b + δ;
-   - `build_twists` must not force (0, 0) into the batch;
-   - the `pair_cheap` default moves from `L > 8` to a size threshold.
-3. A `PairingHead` subclass with the mask, used by both builders. Its `pairing_matrix()` applies the full mask. `pair_form` with a base twist is refused.
-4. A sweep with a base twist runs MARCH in `mode="complex"`.
-5. Observables that move charge over a distance carry the gauge phases and need them divided out: `pair_onsite`, `pair` (C(R) ∝ e^{−iQ·R}), `bonds`, `paircond`, `mixed`. Energy, the currents, density, spin and translation are unaffected.
-6. Tests on the local A6000, with figures:
-   - the U = 0 operator energy equals the free energy;
-   - ⟨T_d⟩ = 1 for the untrained masked ansatz;
-   - a short 4×4 base-twist run against ED.
-7. A job driver like `stiffness_pipeline.sh`, with the lattice size and θ_b in the stamp names.
+- **Translation:** ⟨T_d⟩ = 1 to 3e-6 in every run. The exact spin-APBC ground states are
+  non-degenerate at K = 0.
+- **PBC open shells at U = 0 stall:** a real translation-invariant pair function can reach
+  their K = 0 ground state only as a singular limit (remark in §8).
+- **Flux (3×4, U = −4, spin APBC):**
+  - the warm start copies `W_imag`;
+  - the training E(θ) along x and y follows ED (ρ_s = 0.576 / 0.797);
+  - the current measurement was stopped before it finished.
+- **Not yet run:** the refusal paths.
+- The scripts and runs are in the session scratchpad, not in the repo.
 
-Free-fermion checks of the candidate lattices (from 2026-12-16):
-- **8×10 is unusable at t′ = ±0.2**: its gap is 0.008.
-- **20% doping:** 10×10 (antiperiodic both ways) is best, with gap ≥ 0.28. 10×20 and 14×20 are also good.
-- **Allowing ±2%:** 18×18 (Ne = 256) and 13×13.
+**Still to do:**
+1. Rectangles: review the working-tree changes, then commit them together with `--spin_apbc`.
+2. Observables under the spin APBC: divide out e^{±iφ·R} if the skipped groups are needed.
+3. A complete flux test (currents → ρ_s against ED), and the refusal paths.
+4. A job driver with the lattice in the stamp names.
 
 ---
 

@@ -869,7 +869,7 @@ def calculate_energy(L1, L2, state, wf, action, key, filename, ext="", run="", n
     state, log_amps = _fresh_samples(state, wf, action, key, nsweeps)
     N = state.lattice.Ns
     N_mc = state.occupations.shape[0]
-    H = combine_systems([hubbard_square_pbc(L1, system)], N_mc)
+    H = combine_systems([hubbard_square_pbc((L1, L2), system)], N_mc)
     out = compute_expectation(H, wf, state, log_amps)
     E_L = out[0] if isinstance(out, tuple) else out
 
