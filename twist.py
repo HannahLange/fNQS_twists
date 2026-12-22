@@ -84,6 +84,11 @@ class Twist:
     #: per axis against ``L / gcd(Ne, L)`` for a charge twist (notes/twist_momentum).
     theta_sx: float = 0.0
     theta_sy: float = 0.0
+    #: a joint U x twist batch (``run_fnqs.py --flux_U``): the members do NOT share one
+    #: System, so the conditioning vector leads with ``System.couplings`` (5 numbers)
+    #: and the twist's own 8 follow.  Off by default, so every single-Hamiltonian run
+    #: conditions exactly as it always did.
+    with_system: bool = False
 
     #: the conditioning vector's components, in order, for ``conditioning='flux'``.
     #: The spin components come last, so a charge-only run's vector is what it
@@ -162,15 +167,26 @@ class Twist:
         if conditioning == "flux":
             px, py = self.flux(L)
             sx, sy = self.spin_flux(L)
-            return np.array([math.cos(px), math.sin(px), math.cos(py), math.sin(py),
-                             math.cos(sx), math.sin(sx), math.cos(sy), math.sin(sy)])
-        if conditioning == "angle":
-            return np.array([self.theta_x, self.theta_y, self.theta_sx, self.theta_sy])
-        raise ValueError(f"conditioning must be 'flux' or 'angle', got {conditioning!r}")
+            own = np.array([math.cos(px), math.sin(px), math.cos(py), math.sin(py),
+                            math.cos(sx), math.sin(sx), math.cos(sy), math.sin(sy)])
+        elif conditioning == "angle":
+            own = np.array([self.theta_x, self.theta_y, self.theta_sx, self.theta_sy])
+        else:
+            raise ValueError(f"conditioning must be 'flux' or 'angle', got {conditioning!r}")
+        if self.with_system:
+            return np.concatenate([np.asarray(self.system.couplings, dtype=np.float64), own])
+        return own
+
+    @property
+    def twist_offset(self):
+        """where the twist's own components start in ``couplings``: 0, or the number of
+        System couplings in front of them in a joint U x twist batch"""
+        return len(self.system.couplings) if self.with_system else 0
 
     @classmethod
-    def coupling_names(cls, conditioning="flux"):
-        return cls.FLUX_NAMES if conditioning == "flux" else cls.ANGLE_NAMES
+    def coupling_names(cls, conditioning="flux", with_system=False):
+        own = cls.FLUX_NAMES if conditioning == "flux" else cls.ANGLE_NAMES
+        return (tuple(System.COUPLING_NAMES) + tuple(own)) if with_system else own
 
     @property
     def tag(self):
@@ -232,6 +248,8 @@ class Twist:
     def label(self):
         """A short human label: the twist, and what it does to the momentum grid."""
         base = f"theta = ({self.theta_x:g}, {self.theta_y:g}) pi"
+        if self.with_system:
+            base = f"U={self.system.U:g}, " + base
         if self.has_spin:
             base += f", theta_s = ({self.theta_sx:g}, {self.theta_sy:g}) pi"
         return base + "  [PBC]" if self.is_pbc else base

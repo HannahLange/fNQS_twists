@@ -75,6 +75,7 @@ colour per run, the y row darker, and labelled by axis.  ``--axis`` picks one.
 import argparse
 import fnmatch
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -136,7 +137,7 @@ def measured(results, stem, name):
 
 def curve_value(model_dir, entry, window):
     """(E/N, Var(E_loc)/N) from the tail of one twist's training curve, or (nan, nan)."""
-    path = Path(model_dir) / entry["energy_file"]
+    path = (model_dir if isinstance(model_dir, JointSlice) else Path(model_dir)) / entry["energy_file"]
     if not path.exists():
         return np.nan, np.nan
     rows = np.load(path)
@@ -160,12 +161,25 @@ def build_args():
     p.add_argument("--run", default="*flux*", metavar="PATTERN",
                    help="which twisted runs to read (default: every flux run). A coupling "
                         "sweep that happens to match is skipped, not read")
+    p.add_argument("--all_lr", action="store_true",
+                   help="keep every run that matches.  By default, of runs whose names "
+                        "differ only in their _lr<eta> suffix -- a flux run retrained at "
+                        "another step size -- only the one at the SMALLEST eta is read, and "
+                        "the others are named as dropped")
     p.add_argument("--axis", choices=("x", "y", "both"), default="both",
                    help="which twist axis to fit: each run is read once per axis that has "
                         "a cut of >= 3 twists through theta = 0 (default: both, which on an "
                         "x-only run is x alone)")
     p.add_argument("--quartic", action=argparse.BooleanOptionalAction, default=True,
                    help="include a theta^4 term when there are enough twists (default: on)")
+    p.add_argument("--trim", action=argparse.BooleanOptionalAction, default=True,
+                   help="where the current fit of a run has a cubic term nonzero beyond "
+                        "2 sigma (dE/dtheta curves at large theta), refit it without the "
+                        "twists at the largest |theta| (both signs, so the window stays "
+                        "symmetric).  One cut, decided on J_HF + R (on J_HF where there "
+                        "is no current_full), applied to every current fit of that run "
+                        "and axis; the excluded twists stay on the figures, crossed out "
+                        "(default: on)")
     p.add_argument("--figures", nargs="+", choices=list(FIGURES),
                    default=["current", "current_full", "fit", "stiffness"],
                    help="which figures to draw.  `current` (the default, written as "
@@ -186,6 +200,57 @@ def build_args():
     return p
 
 
+class JointSlice:
+    """one U of a joint U x twist run (``run_fnqs.py --flux_U``), standing in for a run
+    directory: ``/`` and ``.name`` behave like the directory's, and ``manifest`` is the
+    on-disk one cut down to this U -- its twists only, and ``system`` its own -- so
+    every reader here sees an ordinary single-U flux run."""
+
+    def __init__(self, path, U, manifest):
+        self.path, self.U = Path(path), float(U)
+        self.name = f"{self.path.name}[U={self.U:g}]"
+        systems = [e for e in manifest["systems"] if abs(float(e["U"]) - self.U) < 1e-9]
+        self.manifest = dict(manifest, systems=systems, system=dict(systems[0]["system"]),
+                             _joint=True)
+
+    def __truediv__(self, other):
+        return self.path / other
+
+    def __str__(self):
+        return f"{self.path}#U{self.U:g}"
+
+    def __repr__(self):
+        return f"JointSlice({self.name})"
+
+    def __lt__(self, other):
+        return str(self) < str(other)
+
+
+def load_manifest(run_dir):
+    """the manifest of a run directory, or of a JointSlice its own cut-down one"""
+    if isinstance(run_dir, JointSlice):
+        return run_dir.manifest
+    return json.loads((Path(run_dir) / "foundation.json").read_text())
+
+
+def expand_joint(runs, pattern):
+    """`runs` with each joint U x twist run replaced by one JointSlice per U.
+
+    A joint run is read only when the pattern names it ('Uflux'): its directory also
+    matches the patterns the per-U pages use ('*flux_L8_Ne50_*'), and it must not
+    slip onto those pages as extra points at U values they already have."""
+    out = []
+    for run in runs:
+        manifest = load_manifest(run)
+        if not manifest.get("joint_U"):
+            out.append(run)
+            continue
+        if "Uflux" not in pattern:
+            continue
+        out += [JointSlice(run, u, manifest) for u in manifest["joint_U"]]
+    return out
+
+
 def read_run(run_dir, args, axis=0):
     """(manifest, theta, E, err) of one twisted run along `axis`, ordered by theta.
 
@@ -197,7 +262,7 @@ def read_run(run_dir, args, axis=0):
     which is what weights the fit.  A twist the run has not measured is dropped
     unless ``--curve`` asks for the training-curve tail instead.
     """
-    manifest = json.loads((run_dir / "foundation.json").read_text())
+    manifest = load_manifest(run_dir)
     Lx, Ly = dims_of(manifest)
     N = Lx * Ly
     rows = []
@@ -207,8 +272,13 @@ def read_run(run_dir, args, axis=0):
             continue
         got = measured(args.results, entry["stem"], "energy_meas")
         if got is not None:
-            # (E/N, Var(E_loc)/N, N_mc, ...) as plot_fnqs_k reads it
-            e, err = float(got[0]), float(np.sqrt(max(float(got[1]), 0.0) / float(got[2])))
+            # (E/N, Var(E_loc)/N, N_mc, ...): the error of the mean of E/N is
+            # sqrt(Var(E_loc)/N_mc)/N = sqrt((Var(E_loc)/N) / (N * N_mc)), as
+            # plot_curves.measured_energy has it.  Until 2026-12-18 this left out the
+            # 1/N inside the root, so every E(theta) bar was sqrt(N) too large (8 on L8,
+            # 12 on L12) and the energy fits came out at chi2/dof ~ 0
+            e = float(got[0])
+            err = float(np.sqrt(max(float(got[1]), 0.0) / (N * float(got[2]))))
         elif args.curve:
             e, _ = curve_value(run_dir, entry, args.window)
             err = np.nan
@@ -266,7 +336,7 @@ def read_current(run_dir, args, axis=0):
     ``dE/dtheta`` for the whole lattice, per radian -- exactly the first derivative
     whose slope is wanted here.  Axis a reads slot a on the cut theta_other = 0.
     """
-    manifest = json.loads((run_dir / "foundation.json").read_text())
+    manifest = load_manifest(run_dir)
     rows = []
     for entry in manifest["systems"]:
         th = _on_axis(entry, axis)
@@ -315,6 +385,54 @@ def fit_current(theta, J, err, cubic=True):
                                   / dof)}
 
 
+def cubic_pull(f):
+    """|cubic coefficient| / its error of a current fit, 0 where it has no cubic term"""
+    if f is None or 3 not in f["powers"]:
+        return 0.0
+    k = f["powers"].index(3)
+    return float(abs(f["coef"][k]) / f["sigma"][k]) if f["sigma"][k] > 0 else 0.0
+
+
+#: a current fit whose cubic term is further than this from zero (in sigma) is refit
+#: without its largest twists, when --trim is on
+TRIM_SIGMA = 2.0
+
+
+def _keep(theta, cut):
+    """the mask of the twists a trimmed fit uses: |theta| below the cut (all if None)"""
+    theta = np.asarray(theta, dtype=float)
+    return np.ones(theta.shape, bool) if cut is None else np.abs(theta) < cut - 1e-9
+
+
+def fit_current_kept(theta, J, err, cut, cubic=True):
+    """`fit_current` on the twists with |theta| < cut, carrying the cut and the mask
+    over the full arrays, so the figures can draw what was left out"""
+    keep = _keep(theta, cut)
+    f = fit_current(np.asarray(theta)[keep], np.asarray(J)[keep], np.asarray(err)[keep],
+                    cubic=cubic)
+    f["cut"], f["keep"] = cut, keep
+    return f
+
+
+def mark_excluded(ax, theta, y, f, zorder=6):
+    """a cross over each point the fit `f` left out (the --trim cut), nothing otherwise"""
+    if f is None or f.get("cut") is None:
+        return
+    out = ~f["keep"]
+    name = r"$\times$ left out of the fit ($\mathrm{d}E/\mathrm{d}\theta$ curves there)"
+    first = name not in ax.get_legend_handles_labels()[1]
+    ax.plot(np.asarray(theta)[out], np.asarray(y)[out], ls="none", marker="x", ms=9,
+            mew=1.6, color=INK, zorder=zorder, label=name if first else None)
+
+
+def fit_grid(theta, f, n=200):
+    """the theta range a fit curve is drawn over: the twists it was fitted to"""
+    theta = np.asarray(theta, dtype=float)
+    if f is not None and f.get("keep") is not None:
+        theta = theta[f["keep"]]
+    return np.linspace(theta.min(), theta.max(), n)
+
+
 def read_current_full(run_dir, args, axis=0):
     """the full ``dE/dtheta_axis`` of one run, the two contributions kept apart, or None.
 
@@ -336,7 +454,7 @@ def read_current_full(run_dir, args, axis=0):
     Returns a dict (theta, J_hf, J_hf_err, R, R_err, J, J_err) or None where fewer than
     two twists have been measured, which is not enough for a slope.
     """
-    manifest = json.loads((run_dir / "foundation.json").read_text())
+    manifest = load_manifest(run_dir)
     rows = []
     for entry in manifest["systems"]:
         th = _on_axis(entry, axis)
@@ -595,6 +713,55 @@ def theta_symbol(found):
     return AXIS_NAMES[axes.pop()] if len(axes) == 1 else "a"
 
 
+_LR_SUFFIX = re.compile(r"_lr([0-9.eE+-]+)$")
+
+
+def supersede_lr(runs, results=None):
+    """of runs that differ only in their `_lr<eta>` suffix, the one at the smallest eta
+
+    A run retrained at a smaller step size (job_retrain_L12_flux.sh: L12 U = -2, -3 at
+    lr 0.002 after the lr 0.005 runs failed the stationarity checks) lands in a new
+    directory beside the old one, and both match any pattern for that lattice.  Read
+    together they would put two points at the same U; the retrain is the one to show.
+    Runs without the suffix are kept as they are.  --all_lr turns this off.
+
+    With `results`, a run whose energy is not measured at EVERY member of its manifest
+    yet (a job that died, one still training, or one half way through its measurement)
+    never supersedes one that is complete.  Added 2026-12-21, after the 8x10 U = -0.1
+    lr 0.002 job died on its first step and its empty directory knocked the measured
+    lr 0.005 run off every page; tightened 2026-12-22 from "any file" to "every member",
+    when the U = -2 lr 0.002 run was read with 2 of its 13 twists measured.
+    """
+    def measured(run):
+        if results is None:
+            return True
+        d = Path(results) / run.name / "energy_meas"
+        if not d.is_dir():
+            return False
+        try:
+            stems = [e["stem"] for e in load_manifest(run)["systems"]]
+        except (OSError, KeyError, ValueError):
+            return any(d.glob("*.npy"))
+        return bool(stems) and all((d / f"energy_meas_{stem}.npy").exists() for stem in stems)
+
+    groups = {}
+    for run in runs:
+        m = _LR_SUFFIX.search(run.name)
+        key = run.name[:m.start()] if m else run.name
+        eta = float(m.group(1)) if m else float("inf")
+        groups.setdefault(key, []).append((eta, run))
+    kept = []
+    for members in groups.values():
+        members.sort(key=lambda er: (not measured(er[1]), er[0]))
+        kept.append(members[0][1])
+        for eta, dropped in members[1:]:
+            why = ("measured; this one is not"
+                   if measured(members[0][1]) and not measured(dropped) else "smaller lr")
+            print(f"  {dropped.name}: superseded by {members[0][1].name} ({why}) "
+                  "-- skipped; --all_lr reads both")
+    return sorted(kept)
+
+
 def collect(args):
     """every twisted run that matches, read and fitted: the input of both figures
 
@@ -606,13 +773,16 @@ def collect(args):
                   or fnmatch.fnmatch(p.parent.name, f"*{args.run}*"))
     if not runs:
         raise SystemExit(f"no twisted run in {args.states} matches {args.run!r}")
+    if not getattr(args, "all_lr", False):
+        runs = supersede_lr(runs, getattr(args, "results", None))
+    runs = expand_joint(runs, args.run)
 
     wanted_axes = {"x": (0,), "y": (1,), "both": (0, 1)}[getattr(args, "axis", "both")]
     found = []
     for run_dir, axis in ((r, a) for r in runs for a in wanted_axes):
         # the mode first: the glob also reaches the coupling sweeps, whose manifests
         # have no twists and no L, so read_run would raise on them
-        on_disk = json.loads((run_dir / "foundation.json").read_text())
+        on_disk = load_manifest(run_dir)
         if on_disk.get("mode") != "flux":
             continue
         cut = [e for e in on_disk["systems"] if _on_axis(e, axis) is not None]
@@ -626,6 +796,12 @@ def collect(args):
         # the row's own copy, carrying its axis: everything downstream (stiffness,
         # labels, colours) reads the axis from here
         manifest = dict(manifest, _axis=axis)
+        # the one-batch curvature at every twist of the cut that measured it (the opt-in
+        # `curvature` group), carried on the row's manifest copy like the axis; None
+        # where no twist has the file, which is every run measured before 2026-12-21
+        manifest["_curvature"] = read_curvature_cut(run_dir, args, axis)
+        # E(theta) - E(0) reweighted from the theta = 0 samples (the `reweight` group)
+        manifest["_reweight"] = read_reweight_cut(run_dir, args, axis)
         if theta is None or theta.size < 3:
             print(f"  {run_dir.name} [{AXIS_NAMES[axis]}]: "
                   f"{0 if theta is None else theta.size} measured twist(s), "
@@ -634,21 +810,39 @@ def collect(args):
         f_E = fit(theta, E, err, quartic=args.quartic)
         th_j, J, J_err = read_current(run_dir, args, axis)
         full = read_current_full(run_dir, args, axis)
-        if full is not None:
+        if full is not None and th_j is None:
+            # a run measured with `current_full` and not `current` still has the
+            # Hellmann-Feynman current -- it is the first column of that file
+            th_j, J, J_err = full["theta"], full["J_hf"], full["J_hf_err"]
+
+        def fit_all(cut):
             # the same fit three times: the full derivative (the estimator), the
             # Hellmann-Feynman part alone (the comparison) and the response alone,
-            # whose slope is the systematic error the HF route makes on the curvature
-            full["fit"] = fit_current(full["theta"], full["J"], full["J_err"],
-                                      cubic=args.quartic)
-            full["fit_hf"] = fit_current(full["theta"], full["J_hf"], full["J_hf_err"],
-                                         cubic=args.quartic)
-            full["fit_R"] = fit_current(full["theta"], full["R"], full["R_err"],
-                                        cubic=args.quartic)
-            if th_j is None:
-                # a run measured with `current_full` and not `current` still has the
-                # Hellmann-Feynman current -- it is the first column of that file
-                th_j, J, J_err = full["theta"], full["J_hf"], full["J_hf_err"]
-        f_J = None if th_j is None else fit_current(th_j, J, J_err, cubic=args.quartic)
+            # whose slope is the systematic error the HF route makes on the curvature.
+            # One cut for all of them, so the two estimators stay on one window
+            if full is not None:
+                for name, y, e in (("fit", "J", "J_err"), ("fit_hf", "J_hf", "J_hf_err"),
+                                   ("fit_R", "R", "R_err")):
+                    full[name] = fit_current_kept(full["theta"], full[y], full[e], cut,
+                                                  cubic=args.quartic)
+            return (None if th_j is None else
+                    fit_current_kept(th_j, J, J_err, cut, cubic=args.quartic))
+
+        f_J = fit_all(None)
+        # dE/dtheta curving at large theta: the cubic term of the estimator (J_HF + R,
+        # or J_HF where R is unmeasured) away from zero.  Refit without the largest
+        # twists, both signs -- once, not until it passes
+        ref = full["fit"] if full is not None else f_J
+        thetas = full["theta"] if full is not None else th_j
+        if (getattr(args, "trim", False) and ref is not None
+                and cubic_pull(ref) > TRIM_SIGMA
+                and np.sum(_keep(thetas, np.abs(thetas).max())) >= 4):
+            pull_before = cubic_pull(ref)
+            f_J = fit_all(float(np.abs(thetas).max()))
+            for f_ in ([f_J] + ([full["fit"], full["fit_hf"], full["fit_R"]]
+                                if full is not None else [])):
+                if f_ is not None:
+                    f_["cubic_pull_untrimmed"] = pull_before
         # the current slope is the estimator where it exists; the energy curvature
         # stays as the cross-check, and the two disagreeing is a result
         f = f_J if f_J is not None else f_E
@@ -890,7 +1084,8 @@ def current_panel(ax, have, colours, scale=None, unit=r"$[t]$"):
                           + rf"      $\rho_s = {s['rho_s'] / scale[k]:+.4f} \pm "
                           + rf"{s['rho_s_err'] / scale[k]:.4f}$ " + unit + ", "
                           + rf"$\chi^2/\mathrm{{dof}} = {f_J['chi2_per_dof']:.2f}$")
-        grid = np.linspace(theta.min(), theta.max(), 200)
+        mark_excluded(ax, theta, J / norm, f_J)
+        grid = fit_grid(theta, f_J)
         A = np.stack([(np.pi * grid) ** power for power in f_J["powers"]], axis=1)
         ax.plot(grid, (A @ f_J["coef"]) / norm, color=colours[k], lw=1.5, alpha=0.8)
     ax.axhline(0.0, color=GRID, lw=1.0)
@@ -1085,6 +1280,8 @@ def current_full_panel(ax, have, colours, ax_r=None):
         ax.errorbar(full["theta"], full["J"] / N, yerr=full["J_err"] / N,
                     color=colours[k], ls="none", marker=marker, ms=6, capsize=3,
                     mfc=SURFACE)
+        mark_excluded(ax, full["theta"], full["J_hf"] / N, full["fit"])
+        mark_excluded(ax, full["theta"], full["J"] / N, full["fit"])
         if ax_r is not None:
             ax_r.errorbar(full["theta"], full["R"] / N, yerr=full["R_err"] / N,
                           color=colours[k], ls="none", marker=marker, ms=6, capsize=3,
@@ -1169,7 +1366,8 @@ def fit_panel(ax, have, colours, ax_res=None):
                           + "\n"
                           + rf"      HF only: ${s_hf['rho_s']:+.4f} \pm "
                           + rf"{s_hf['rho_s_err']:.4f}$ (dashed)")
-        grid = np.linspace(full["theta"].min(), full["theta"].max(), 200)
+        mark_excluded(ax, full["theta"], full["J"] / N, f)
+        grid = fit_grid(full["theta"], f)
         design = np.stack([(np.pi * grid) ** p for p in f["powers"]], axis=1)
         ax.plot(grid, (design @ f["coef"]) / N, color=colours[k], lw=1.6, alpha=0.9)
         design_hf = np.stack([(np.pi * grid) ** p for p in hf["powers"]], axis=1)
@@ -1235,6 +1433,17 @@ def fit_figure(found):
 RHO_SERIES = ((r"$J_{\mathrm{HF}}$ only (Hellmann-Feynman)", False, AFQMC_C, "o"),
               (r"$J_{\mathrm{HF}} + R$ (full derivative)", True, INK, "s"))
 
+#: two more routes to the same rho_s, drawn on the rho_s panel only where a run measured
+#: their group (2026-12-22): (label, `rho_extra` key, colour, marker).  Neither uses a
+#: fit across independently measured twists of the current
+RHO_EXTRA = ((r"$E(\theta) - E(0)$, reweighted from $\theta = 0$", "reweight",
+              CATEGORICAL[1], "D"),
+             (r"$\mathrm{d}^2E/\mathrm{d}\theta^2$ at $\theta = 0$, one batch", "curvature",
+              CATEGORICAL[2], "v"))
+#: how far the RHO_EXTRA series are moved sideways, in units of the x axis, so that
+#: they do not hide under the current-fit points they agree with (said on the page)
+RHO_EXTRA_SHIFT = 0.12
+
 
 def stiffness_panel(ax, found, x, xlabel, key="rho_s", err_key="rho_s_err",
                     reference="free", ylabel=None):
@@ -1267,6 +1476,22 @@ def stiffness_panel(ax, found, x, xlabel, key="rho_s", err_key="rho_s_err",
                         marker=marker if axis == 0 else MARKERS[2], ms=6, capsize=3, lw=1.4,
                         ls="-" if axis == 0 else "-.",
                         mfc=SURFACE if not use_full else c, label=label + suffix)
+        # the reweighted and one-batch-curvature routes, on the rho_s panel only
+        for j, (label, which, colour, marker) in enumerate(RHO_EXTRA if key == "rho_s"
+                                                           else ()):
+            shift = (2 * j - 1) * RHO_EXTRA_SHIFT * (np.ptp(x) / 12.0 if np.ptp(x) else 1.0)
+            got = [(x[k] + shift, rho_extra(row, which)) for k, row in rows]
+            got = [(xv, s) for xv, s in got if s is not None and np.isfinite(s[key])]
+            if not got:
+                continue
+            xs = np.array([xv for xv, _ in got])
+            ys = np.array([s[key] for _, s in got])
+            es = np.array([s[err_key] for _, s in got])
+            order = np.argsort(xs)
+            c = _shade(colour, -0.45) if axis == 1 and named else colour
+            ax.errorbar(xs[order], ys[order], yerr=es[order], color=c, marker=marker,
+                        ms=5, mec=INK, mew=0.8, capsize=3, lw=1.1,
+                        ls="-" if axis == 0 else "-.", zorder=4, label=label + suffix)
         if reference:
             ref = []
             for k, row in rows:
@@ -1354,7 +1579,153 @@ def draw(found, args):
     return written[0] if written else None
 
 
-def report(found):
+def read_reweight_cut(run_dir, args, axis=0):
+    """E(theta) - E(0) on the cut along `axis`, reweighted from the theta = 0 member's
+    own samples (``observables_twist.calculate_reweight``), or None.
+
+    The file belongs to the theta = 0 member's stem and holds one row per twist of the
+    run, ``[theta_x, theta_y, dE, var_dE, E, ess, N_mc]`` for the whole lattice.
+    Returned as arrays over the twists on the cut, ordered by theta: theta (units of pi
+    along `axis`), dE, dE_err (= sqrt(var_dE / N_mc)), ess -- whole lattice, as saved.
+    """
+    manifest = load_manifest(run_dir)
+    origin = [e for e in manifest["systems"]
+              if float(e.get("theta_x", 0.0)) == 0.0 and float(e.get("theta_y", 0.0)) == 0.0]
+    if not origin:
+        return None
+    got = measured(args.results, origin[0]["stem"], "energy_rw")
+    if got is None:
+        return None
+    got = np.atleast_2d(got)
+    along, across = (got[:, 0], got[:, 1]) if axis == 0 else (got[:, 1], got[:, 0])
+    keep = across == 0.0
+    if keep.sum() < 2:
+        return None
+    order = np.argsort(along[keep])
+    rows = got[keep][order]
+    return {"theta": along[keep][order], "dE": rows[:, 2],
+            "dE_err": np.sqrt(np.clip(rows[:, 3], 0.0, None) / rows[:, 6]), "ess": rows[:, 5]}
+
+
+def read_curvature_cut(run_dir, args, axis=0):
+    """the one-batch ``d2E/dtheta_axis^2`` at every twist of one run's cut, or None.
+
+    ``observables_twist.calculate_curvature`` saves, per twist,
+
+        [d2E_x, d2E_y, hf_x, hf_y, dia_x, dia_y, var x 6 in the same order, N_mc]
+
+    for the whole lattice, per radian^2.  Returned as a dict of arrays over the twists
+    on the cut through theta = 0 along `axis` that have the file, ordered by theta:
+    theta (units of pi), and d2E, hf, dia with their ``_err`` -- whole lattice, per
+    radian^2, as saved (divide by N for per site, times L_a^2 / N for rho_s).  None
+    where no twist of the cut has one (the group is opt-in).
+    """
+    manifest = load_manifest(run_dir)
+    rows = []
+    for entry in manifest["systems"]:
+        th = _on_axis(entry, axis)
+        if th is None:
+            continue
+        got = measured(args.results, entry["stem"], "curvature")
+        if got is None:
+            continue
+        n_mc = float(got[12])
+        vals = [th]
+        for k in range(3):
+            vals += [float(got[2 * k + axis]),
+                     float(np.sqrt(max(float(got[6 + 2 * k + axis]), 0.0) / n_mc))]
+        rows.append(tuple(vals))
+    if not rows:
+        return None
+    rows.sort()
+    cols = [np.array(c, dtype=float) for c in zip(*rows)]
+    keys = ("theta", "d2E", "d2E_err", "hf", "hf_err", "dia", "dia_err")
+    return dict(zip(keys, cols))
+
+
+def read_curvature(run_dir, args, axis=0):
+    """the one-twist ``d2E/dtheta_axis^2`` at theta = 0 of one run, or None.
+
+    ``observables_twist.calculate_curvature`` saves, per twist,
+
+        [d2E_x, d2E_y, hf_x, hf_y, dia_x, dia_y, var x 6 in the same order, N_mc]
+
+    for the whole lattice, per radian^2.  Returned as {name: (rho, err)} in stiffness
+    units, rho = (L_axis^2 / N) d2E, for the twist on the origin of the run.
+    """
+    manifest = load_manifest(run_dir)
+    Lx, Ly = dims_of(manifest)
+    for entry in manifest["systems"]:
+        if float(entry.get("theta_x", 0.0)) or float(entry.get("theta_y", 0.0)):
+            continue
+        got = measured(args.results, entry["stem"], "curvature")
+        if got is None:
+            return None
+        scale = (Lx, Ly)[axis] ** 2 / (Lx * Ly)
+        n_mc = float(got[12])
+        return {name: (scale * float(got[2 * k + axis]),
+                       scale * float(np.sqrt(max(float(got[6 + 2 * k + axis]), 0.0) / n_mc)))
+                for k, name in enumerate(("d2E", "hf", "dia"))}
+    return None
+
+
+def fit_reweight(rw):
+    """d2E/dtheta2 of the reweighted E(theta) - E(0) cut (`read_reweight_cut`), or None.
+
+    ``dE = b x + c x^2 (+ q x^4)``, x in radians, through the origin: dE(0) = 0 by
+    construction (the theta = 0 row is its own reference and carries no error), so it
+    is left out and there is no constant.  The linear term is the time-reversal check,
+    as in `fit`; the quartic is fitted where there are 5 or more points, as there.
+    Points with an effective sample fraction below 0.5 are left out.
+
+    **The error bar is an upper bound.**  Every twist is reweighted from one batch, so
+    the points are correlated and the file keeps only their variances.  For the fitted
+    curvature, a linear combination sum_i w_i dE_i, the error is at most
+    sum_i |w_i| sigma_i (the fully correlated case, Cauchy-Schwarz); that is what is
+    quoted.  The uncorrelated sqrt(sum_i (w_i sigma_i)^2) is kept as ``d2E_err_diag``.
+    """
+    if rw is None:
+        return None
+    keep = (rw["theta"] != 0.0) & (rw["ess"] >= 0.5) & (rw["dE_err"] > 0)
+    if keep.sum() < 3:
+        return None
+    x = np.pi * rw["theta"][keep]
+    y, e = rw["dE"][keep], rw["dE_err"][keep]
+    powers = [1, 2] + ([4] if x.size >= 5 else [])
+    A = np.stack([x ** k for k in powers], axis=1) / e[:, None]
+    W = np.linalg.pinv(A) / e[None, :]          # coef = W @ y
+    coef = W @ y
+    k = powers.index(2)
+    resid = y - np.stack([x ** p for p in powers], axis=1) @ coef
+    dof = max(x.size - len(powers), 1)
+    return {"powers": powers, "coef": coef, "n": int(x.size),
+            "b": coef[0], "b_err": float(np.sum(np.abs(W[0]) * e)),
+            "d2E": 2.0 * coef[k], "d2E_err": 2.0 * float(np.sum(np.abs(W[k]) * e)),
+            "d2E_err_diag": 2.0 * float(np.sqrt(np.sum((W[k] * e) ** 2))),
+            "chi2_per_dof": float(np.sum((resid / e) ** 2) / dof)}
+
+
+def curvature_at_origin(cv):
+    """the one-batch full d2E/dtheta2 at theta = 0 from the `curvature` cut
+    (`read_curvature_cut`), as a fit-shaped dict for `stiffness`, or None: one twist,
+    one batch, no fit across twists."""
+    if cv is None or not np.any(cv["theta"] == 0.0):
+        return None
+    i = int(np.flatnonzero(cv["theta"] == 0.0)[0])
+    return {"d2E": float(cv["d2E"][i]), "d2E_err": float(cv["d2E_err"][i]),
+            "hf": float(cv["hf"][i]), "hf_err": float(cv["hf_err"][i])}
+
+
+def rho_extra(row, which):
+    """the stiffness numbers of one run from the reweighted E(theta) - E(0) fit
+    (``which="reweight"``) or the one-batch d2E/dtheta2 at theta = 0
+    (``which="curvature"``), or None where the run did not measure that group."""
+    f = (fit_reweight(row[1].get("_reweight")) if which == "reweight"
+         else curvature_at_origin(row[1].get("_curvature")))
+    return None if f is None else stiffness(row[1], f)
+
+
+def report(found, args=None):
     """the numbers behind the figures, one block per run"""
     print(f"\n{'=' * 92}")
     for (run_dir, manifest, theta, E, err, f, s, f_E, f_J, th_j, J, J_err,
@@ -1370,11 +1741,17 @@ def report(found):
                  if abs(f_E["b"]) <= 2 * f_E["b_err"] else
                  "  <- NOT zero within 2 sigma, the curvature inherits it"))
         print(f"    d2E/dtheta2 = {f_E['d2E']:+.5f} +- {f_E['d2E_err']:.5f}   [t]")
+        ref = full["fit"] if full is not None else f_J
+        if ref is not None and ref.get("cut") is not None:
+            print(f"  TRIMMED: the cubic term was {ref['cubic_pull_untrimmed']:.1f} sigma "
+                  f"from zero on |theta_{a}| <= {ref['cut']:g} pi; every current fit "
+                  f"below leaves out theta_{a} = +-{ref['cut']:g} pi "
+                  f"({int(np.sum(ref['keep']))} of {ref['keep'].size} twists)")
         if f_J is None:
             print("  no current file: the stiffness below is the energy curvature, which "
                   "at a small flux window has by far the larger error bar")
         else:
-            print(f"  current fit, {th_j.size} twists, powers {f_J['powers']},  "
+            print(f"  current fit, {int(np.sum(f_J['keep']))} twists, powers {f_J['powers']},  "
                   f"chi2/dof = {f_J['chi2_per_dof']:.2f}   <- the estimator used")
             print(f"    intercept j0 = {f_J['j0']:+.3e} +- {f_J['j0_err']:.1e}  "
                   + ("(zero within error, as it must be)"
@@ -1393,7 +1770,7 @@ def report(found):
             f_F, f_H, f_R = full["fit"], full["fit_hf"], full["fit_R"]
             s_F, s_H = stiffness(manifest, f_F), stiffness(manifest, f_H)
             worst = int(np.argmax(np.abs(full["R"])))
-            print(f"  full current fit (J_hf + R), {full['theta'].size} twists, "
+            print(f"  full current fit (J_hf + R), {int(np.sum(f_F['keep']))} twists, "
                   f"powers {f_F['powers']},  chi2/dof = {f_F['chi2_per_dof']:.2f}")
             print(f"    intercept j0 = {f_F['j0']:+.3e} +- {f_F['j0_err']:.1e}  "
                   + ("(zero within error, as it must be)"
@@ -1433,6 +1810,21 @@ def report(found):
         print(f"  d2E/dtheta2  = {f['d2E']:+.5f} +- {f['d2E_err']:.5f}   [t]")
         print(f"  rho_s^{a}      = {s['rho_s']:+.5f} +- {s['rho_s_err']:.5f}   [t]  "
               f"= {s['rho_over_t']:+.5f} t")
+        f_rw = fit_reweight(manifest.get("_reweight"))
+        if f_rw is not None:
+            s_rw = stiffness(manifest, f_rw)
+            print(f"  reweighted E(theta) - E(0), {f_rw['n']} twists, powers "
+                  f"{f_rw['powers']}:  rho_s = {s_rw['rho_s']:+.5f} +- "
+                  f"{s_rw['rho_s_err']:.5f} (bound; uncorrelated "
+                  f"{s_rw['rho_s_err'] * f_rw['d2E_err_diag'] / f_rw['d2E_err']:.5f})   "
+                  f"linear {f_rw['b']:+.2e} +- {f_rw['b_err']:.1e},  "
+                  f"chi2/dof {f_rw['chi2_per_dof']:.2f}")
+        one = read_curvature(run_dir, args, s["axis"]) if args is not None else None
+        if one is not None:
+            print("  one twist (theta = 0, d2E/dtheta2 measured directly):  "
+                  f"full {one['d2E'][0]:+.5f} +- {one['d2E'][1]:.5f}   "
+                  f"HF {one['hf'][0]:+.5f} +- {one['hf'][1]:.5f}   "
+                  f"diamagnetic {one['dia'][0]:+.5f} +- {one['dia'][1]:.5f}   [t]")
         if s["closed_shell"]:
             print(f"    U=0 band at this filling: {s['free']:.4f} t   "
                   f"({s['fraction']:+.3f} of it)")
@@ -1464,7 +1856,7 @@ def report(found):
 def main(args):
     found = collect(args)
     out = draw(found, args)
-    report(found)
+    report(found, args)
     return out
 
 

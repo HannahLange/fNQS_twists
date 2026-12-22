@@ -1,7 +1,25 @@
 #!/usr/bin/env bash
-# figures/summary_U.pdf: the two attractive-U sweeps of this directory, in one file.
+# The attractive-U summaries of this directory, one file per lattice geometry:
 #
-# The pages are, in order: the optimization curves and the converged-variance map of
+#   figures/summary_U_square.pdf     the L x L lattices (8x8 N_e=50, 12x12 N_e=114), PBC
+#   figures/summary_U_rectangle.pdf  the Lx x Ly lattices with the spin APBC (8x10 N_e=64)
+#
+# They are split because the two are different set-ups (boundary condition, aspect
+# ratio) and the rectangles have only the on-site pair observable: run_fnqs.py skips the
+# bond pair groups under the spin APBC (they carry its gauge phase; the on-site pair does not).  So the rectangle file has only what the twists measured: the
+# optimization curves of every sweep that has twisted runs (not the 4x5 tests), its
+# converged Var(E_loc)/N against |U| (the square sweeps drawn thin and grey under it for
+# scale), the stiffness page, whose bottom row is rho_s and m*/m per twist axis.  With more than one
+# rectangle a rho_s, m*/m page per lattice follows.  Last, the highlights page: Phi
+# (on-site s only), rho_s and m*/m per twist axis, Delta (on-site plateau |U| sqrt(P_0)
+# only -- no n(k) fit without the bond pair files) and T* / T_BKT, with the squares
+# drawn thin and grey through the same readers.  `--geometry` (plot_V_phi.py) does
+# the split.
+#
+# Run it in tachys_arch_env: elsewhere stiffness.py does not import and every
+# stiffness page is dropped with a printed line, not an error.
+#
+# The pages of the square file are, in order: the optimization curves and the converged-variance map of
 # each run (L=12 N_e=114 first, then L=8 N_e=50), then Phi against |U| in the four pair
 # channels, then the hole-doublon and spin displacement maps over the sweep, and last
 # the momentum distribution n(k) over the Brillouin zone.
@@ -43,8 +61,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FNQS="${FNQS:-$HERE}"
 
-python "$FNQS/plotting_scripts/plot_V_phi.py" --phi_floor 0 --curves --free_exact \
-    --curves_systems '*_U-*' --stiffness_run '*flux_L8_Ne50_*' \
-    --states  "$HERE/states" \
-    --results "$HERE/results" \
-    --outdir  "$HERE/figures" "$@"
+#   --stiffness_run '*flux_L8x10_*'
+#                   (rectangle file) the lattice whose E(theta) leads the stiffness page;
+#                   every other rectangle gets a row under it
+COMMON=(--curves --curves_systems '*_U-*'
+        --states "$HERE/states" --results "$HERE/results" --outdir "$HERE/figures")
+
+python "$FNQS/plotting_scripts/plot_V_phi.py" --geometry square "${COMMON[@]}" \
+    --phi_floor 0 --free_exact --stiffness_run '*flux_L8_Ne50_*' "$@"
+
+python "$FNQS/plotting_scripts/plot_V_phi.py" --geometry rectangle "${COMMON[@]}" \
+    --stiffness_run '*flux_L8x10_*' "$@"

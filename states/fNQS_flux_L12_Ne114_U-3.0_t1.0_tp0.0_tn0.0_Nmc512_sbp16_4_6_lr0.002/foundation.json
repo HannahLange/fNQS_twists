@@ -45,8 +45,8 @@
   "flux_max": 0.05,
   "n_twist": 3,
   "flux_axes": "x",
-  "warm_start": "states/fNQS_U_L12_Ne114_t1.0_Nmc640_sbp16_4_6_lr0.005",
-  "warm_start_at": "U=-3.0",
+  "warm_start": null,
+  "warm_start_at": null,
   "system": {
     "U": -3.0,
     "t": 1.0,

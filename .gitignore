@@ -5,3 +5,4 @@ results_backup_*/
 job*
 .nfs*
 log_output/
+backup/

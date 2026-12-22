@@ -343,6 +343,264 @@ def transfer(target, source, c_star):
     return params, report
 
 
+def transfer_joint(target, source, src_table, new_table):
+    """``transfer`` for a joint U x twist batch (``run_fnqs.py --flux_U``): every point
+    of the sweep at once, not one folded into the bias.
+
+    The new conditioning is ``[System couplings (n_s), twist (n_t)]`` and the source's
+    is the System couplings alone, each standardised inside the model against its own
+    run's table (``foundation_sbp.standardiser``).  With ``z = (c - mu) / sigma``,
+
+        W_src^T z_src + b_src = W_new^T z_new + b_new   for every c
+
+    holds exactly for
+
+        W_new[:n_s] = (sigma_new / sigma_src)[:, None] * W_src
+        b_new       = b_src + ((mu_new - mu_src) / sigma_src) @ W_src
+        W_new[n_s:] = 0
+
+    so at step 0 the model at (U, theta) is the trained sweep at U for every theta --
+    the guarantee of the single-U warm start, at every U of the batch at once.  A
+    coupling constant in both runs has sigma = 1 in both, and its mu difference is
+    absorbed by the bias.  Same report as ``transfer``.
+    """
+    src, dst = _paths(source), _paths(target)
+    src_table = np.asarray(src_table, dtype=np.float64)
+    new_table = np.asarray(new_table, dtype=np.float64)
+    n_s = src_table.shape[1]
+    mu_s, sig_s = standardiser(src_table)
+    mu_n, sig_n = standardiser(new_table)
+    mu_n, sig_n = mu_n[:n_s], sig_n[:n_s]
+    folded, copied, kept, mismatched = {}, [], [], []
+    for key, old in src.items():
+        if key not in dst:
+            continue
+        if np.shape(old) == np.shape(dst[key]):
+            copied.append(key)
+            continue
+        parent, _, name = key.rpartition("/")
+        bias_key = f"{parent}/bias"
+        ok = (name == "kernel" and np.ndim(old) == 2 and np.shape(old)[0] == n_s
+              and np.shape(dst[key])[0] > n_s
+              and np.shape(old)[1:] == np.shape(dst[key])[1:]
+              and bias_key in src and bias_key in dst)
+        if not ok:
+            mismatched.append((key, np.shape(old), np.shape(dst[key])))
+            continue
+        W = np.asarray(old, dtype=np.float64)
+        new = np.zeros(np.shape(dst[key]), dtype=np.float64)
+        new[:n_s] = (sig_n / sig_s)[:, None] * W
+        folded[key] = new
+        folded[bias_key] = np.asarray(src[bias_key]) + ((mu_n - mu_s) / sig_s) @ W
+
+    def take(path, leaf):
+        key = "/".join(str(getattr(x, "key", x)) for x in path)
+        if key in folded:
+            value = folded[key]
+        elif key in src and np.shape(src[key]) == np.shape(leaf):
+            value = src[key]
+        else:
+            kept.append(key)
+            return leaf
+        arr = jnp.asarray(np.asarray(value), dtype=leaf.dtype)
+        if getattr(leaf, "committed", False):       # see transfer.like
+            try:
+                return jax.device_put(arr, leaf.sharding)
+            except (ValueError, TypeError):
+                return arr
+        return arr
+
+    params = jax.tree_util.tree_map_with_path(take, target)
+    report = {"copied": len(copied), "folded": sorted(set(
+        k.rpartition("/")[0] for k in folded)), "kept": sorted(kept),
+        "mismatched": mismatched, "source_leaves": len(src), "target_leaves": len(dst)}
+    return params, report
+
+
+def _decays(params_src, dims_src, dims_dst):
+    """{alpha/W leaf key: (decay_src, decay_dst)}: the softmax distance decay each
+    displacement-indexed leaf is multiplied by in the forward pass, on both lattices,
+    with the SOURCE's trained decay rates (copied unchanged, so they are the target's
+    too).  Indexed like the leaf's last axes:
+
+      trunk/layers_k/attn/alpha (nb, nb, h, Ncells), FullRangeAttention:
+          K = moveaxis(alpha, 2, 0) * softmax_{(b_j, r)}(-lambda[h, b_i, b_j] dist0)
+      output_layer/W, W_imag (d, nb, nb, Ncells), PairingHead:
+          K = W * softmax_{(b_j, r)}(-alpha[b_i, b_j] dist0)
+
+    The attention runs on the spin lattice (two coincident sites per cell, nb = 2), the
+    pairing head on the plain one (nb = 1)."""
+    from tachys_architectures.geometry import cell_geometry, spin_lattice
+    from tachys.lattice.lattice_database import square
+
+    def dist0(dims, spin):
+        lat = square(shape=tuple(dims))
+        return np.asarray(cell_geometry(spin_lattice(lat) if spin else lat).dist0, np.float64)
+
+    def softmax_bj_r(logits):                    # (..., nb_i, nb_j, N): over (b_j, r)
+        shape = logits.shape
+        flat = logits.reshape(*shape[:-2], -1)
+        flat = np.exp(flat - flat.max(axis=-1, keepdims=True))
+        return (flat / flat.sum(axis=-1, keepdims=True)).reshape(shape)
+
+    src = _paths(params_src)
+    out = {}
+    for key in src:
+        parent, _, name = key.rpartition("/")
+        if parent.endswith("/attn") and name == "alpha":
+            lam = np.asarray(src[f"{parent}/lambda"], np.float64)            # (h, nb, nb)
+            dec = [np.moveaxis(softmax_bj_r(-lam[..., None] * dist0(d, True)[None]), 0, 2)
+                   for d in (dims_src, dims_dst)]                            # (nb, nb, h, N)
+            out[key] = tuple(dec)
+        elif parent.endswith("output_layer") and name in ("W", "W_imag"):
+            a = np.asarray(src[f"{parent}/alpha"], np.float64)               # (nb, nb)
+            out[key] = tuple(softmax_bj_r(-a[..., None] * dist0(d, False))[None]
+                             for d in (dims_src, dims_dst))                  # (1, nb, nb, N)
+    return out
+
+
+def cell_map(dims_src, dims_dst):
+    """(src_cell, weight) per target cell, flat index r = (dy mod Ly) Lx + (dx mod Lx)
+    as in ``tachys_architectures.geometry`` -- src_cell -1 where the target displacement
+    is beyond the source's reach.
+
+    Every target displacement is taken in the minimum image (rx, ry); it has a source
+    cell if |rx| <= Lx_src / 2 and |ry| <= Ly_src / 2.  A source kernel on a torus is the
+    periodic sum of an underlying one, K(r) = sum_n k(r + n L), so the source cell at
+    rx = Lx_src / 2 holds both +rx and -rx.  Where several target cells map onto one
+    source cell, each gets weight 1 / (their number), so the total is kept."""
+    (Lxs, Lys), (Lxt, Lyt) = dims_src, dims_dst
+    src_cell = np.full(Lxt * Lyt, -1, dtype=np.int64)
+    for dy in range(Lyt):
+        for dx in range(Lxt):
+            rx = dx if dx <= Lxt // 2 else dx - Lxt
+            ry = dy if dy <= Lyt // 2 else dy - Lyt
+            # an even target side: rx = L/2 is one cell, at distance L/2 both ways
+            if abs(rx) * 2 <= Lxs and abs(ry) * 2 <= Lys:
+                src_cell[dy * Lxt + dx] = (ry % Lys) * Lxs + (rx % Lxs)
+    count = np.bincount(src_cell[src_cell >= 0], minlength=Lxs * Lys)
+    weight = np.where(src_cell >= 0, 1.0 / np.maximum(count[np.maximum(src_cell, 0)], 1), 0.0)
+    return src_cell, weight
+
+
+def transfer_lattice(target, source, dims_src, dims_dst, src_table, new_table):
+    """``target``'s parameters from a network trained on ANOTHER lattice size: a coupling
+    sweep started from a smaller lattice's sweep (``run_fnqs.py --transfer_from``).
+
+    Shared by both lattices, copied unchanged: everything but the displacement-indexed
+    leaves -- attention projections, feed-forward, tokens, FiLM, the decay rates
+    (``attn/lambda``, ``output_layer/alpha``).  The architecture is a function of the
+    displacement, not of the lattice, except for
+
+      trunk/layers_k/attn/alpha    the full-range attention kernel, per displacement
+      output_layer/W, W_imag       the pairing kernel, per displacement
+
+    whose last axis is the cell count.  Those are re-indexed by displacement
+    (``cell_map``) and rescaled so that the kernel the forward pass uses -- the leaf
+    times its softmax distance decay -- is the source's at every displacement the source
+    has, split evenly where the source's L/2 cell becomes two cells:
+
+        leaf_dst[r'] = leaf_src[r] * decay_src[r] / decay_dst[r'] * weight[r']
+
+    (a bigger lattice has more cells in the softmax, so without the rescale every
+    copied kernel would shrink by Z_src / Z_dst).  Beyond the source's reach the kernels
+    start at zero.  So at step 0 the state is the source's short-range network on the
+    bigger lattice; nothing longer-ranged than the source could represent is invented.
+
+    The FiLM input layers are re-standardised exactly as in ``transfer_joint`` when the
+    two coupling tables differ (an identical U list makes that the identity).
+
+    Returns (params, report) like ``transfer``; report["remapped"] lists the re-indexed
+    leaves and report["reach"] the fraction of target cells with a source cell.
+    """
+    src, dst = _paths(source), _paths(target)
+    src_table = np.asarray(src_table, dtype=np.float64)
+    new_table = np.asarray(new_table, dtype=np.float64)
+    mu_s, sig_s = standardiser(src_table)
+    mu_n, sig_n = standardiser(new_table)
+    decays = _decays(source, dims_src, dims_dst)
+    src_cell, weight = cell_map(dims_src, dims_dst)
+    have = src_cell >= 0
+    N_src, N_dst = dims_src[0] * dims_src[1], dims_dst[0] * dims_dst[1]
+
+    new, copied, kept, mismatched, remapped, restandardised = {}, [], [], [], [], []
+    for key, old in src.items():
+        if key not in dst:
+            continue
+        old = np.asarray(old, dtype=np.float64)
+        parent, _, name = key.rpartition("/")
+        if key in decays:
+            if old.shape[-1] != N_src or np.shape(dst[key])[:-1] != old.shape[:-1] \
+                    or np.shape(dst[key])[-1] != N_dst:
+                mismatched.append((key, old.shape, np.shape(dst[key])))
+                continue
+            d_src, d_dst = decays[key]
+            value = np.zeros(np.shape(dst[key]), dtype=np.float64)
+            idx = np.maximum(src_cell, 0)
+            scaled = (old * d_src)[..., idx] / d_dst * weight
+            value[..., have] = scaled[..., have]
+            new[key] = value
+            remapped.append(key)
+        elif np.shape(old) != np.shape(dst[key]):
+            mismatched.append((key, old.shape, np.shape(dst[key])))
+        elif "/films_" in key and key.endswith("Dense_0/kernel") \
+                and old.shape[0] == src_table.shape[1]:
+            # the FiLM input: W_src^T z_src + b_src = W_new^T z_new + b_new for every c
+            new[key] = (sig_n / sig_s)[:, None] * old
+            new[f"{parent}/bias"] = (np.asarray(src[f"{parent}/bias"], np.float64)
+                                     + ((mu_n - mu_s) / sig_s) @ old)
+            restandardised.append(parent)
+        else:
+            copied.append(key)
+
+    def take(path, leaf):
+        key = "/".join(str(getattr(x, "key", x)) for x in path)
+        if key in new:
+            value = new[key]
+        elif key in src and np.shape(src[key]) == np.shape(leaf):
+            value = src[key]
+        else:
+            kept.append(key)
+            return leaf
+        arr = jnp.asarray(np.asarray(value), dtype=leaf.dtype)
+        if getattr(leaf, "committed", False):       # see transfer.like
+            try:
+                return jax.device_put(arr, leaf.sharding)
+            except (ValueError, TypeError):
+                return arr
+        return arr
+
+    params = jax.tree_util.tree_map_with_path(take, target)
+    copied = [k for k in copied if not any(k.startswith(p + "/") for p in restandardised)]
+    report = {"copied": len(copied), "remapped": sorted(remapped),
+              "restandardised": sorted(restandardised), "kept": sorted(kept),
+              "mismatched": mismatched, "source_leaves": len(src), "target_leaves": len(dst),
+              "reach": float(have.mean()),
+              "identical_tables": bool(np.array_equal(src_table, new_table))}
+    return params, report
+
+
+def describe_lattice(report, run_dir, step, dims_src, dims_dst):
+    """the lines the run prints about a cross-lattice transfer"""
+    lines = [f"transfer from {Path(run_dir).name}, step {step}: "
+             f"{dims_src[0]} x {dims_src[1]} -> {dims_dst[0]} x {dims_dst[1]}",
+             f"  {report['copied']} of {report['source_leaves']} source leaves copied unchanged",
+             f"  {len(report['remapped'])} displacement-indexed leaves re-indexed "
+             f"(attention alpha, pairing W): {100 * report['reach']:.0f}% of the target's "
+             "displacements are within the source's reach, the rest start at zero",
+             f"  FiLM input layer(s) "
+             + ("copied (same coupling table)" if report["identical_tables"] else
+                "re-standardised to this run's coupling table") + ": "
+             + ", ".join(report["restandardised"])]
+    if report["kept"]:
+        lines.append(f"  {len(report['kept'])} target leaf/leaves left at their "
+                     "initialisation: " + ", ".join(report["kept"][:4])
+                     + (" ..." if len(report["kept"]) > 4 else ""))
+    for key, a, b in report["mismatched"]:
+        lines.append(f"  NOT transferred -- shape {a} vs {b}: {key}")
+    return lines
+
+
 def describe(report, manifest, system, run_dir, step):
     """the lines the run prints about its warm start, as a list"""
     lines = [f"warm start from {Path(run_dir).name}, step {step}",

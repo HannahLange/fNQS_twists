@@ -229,12 +229,57 @@ def _pair_down_operator(b, a, coupling):
     return Cdn_dag(site=b, coupling=coupling) * Cdn(site=a, coupling=jnp.ones_like(coupling))
 
 
-def _spin_flip_local(pairs, state, wf, log_amps, chunk=16):
+def pair_dressing(L1, L2, dx, dy, bond_phase):
+    """The Peierls phases that make the pair measurement at displacement (dx, dy) gauge
+    covariant: ``(up, down[16], pair[16])``, the last two per (d1, d2) bond block in the
+    order ``calculate_paircorrs`` groups its terms (d1 outer).
+
+    In a twisted Hamiltonian (``hamiltonian.hubbard_square_twisted``) species s hops
+    along delta with amplitude ``t e^{i phi_s . delta}``, so a raw correlator
+    ``<c^dag_{i+R,s} c_{i,s}>`` carries ``e^{-i phi_s . R}`` on top of the physical one
+    (the one of the gauge in which every bulk bond is real).  Multiplying by
+    ``e^{+i phi_s . R}`` removes it.  In the pair blocks the up electron moves by R and
+    the down electron by ``R + delta_d2 - delta_d1``, so
+
+        up    e^{i phi_up . R}
+        down  e^{i phi_dn . (R + delta_d2 - delta_d1)}
+        pair  their product = e^{i (phi_up + phi_dn) . R} e^{i phi_dn . (delta_d2 - delta_d1)}
+
+    and ``connected = pair - up * down`` stays consistent.  Under the spin APBC
+    ``phi_dn = -phi_up``: the pair factor no longer depends on R at all, only on the two
+    bond directions -- and it is not small (pi/8 per bond at L = 8), so without it an
+    extended-s or d correlation is rotated partly into p.
+
+    R is taken in the minimum image (dx > L1 // 2 -> dx - L1; L1/2 itself stays +L1/2).
+    The pair factor does not care which image (the R terms cancel when phi_up + phi_dn
+    = 0); the separate up and down slots flip sign between the two images of an
+    antiperiodic axis, which is the APBC itself and not a choice made here.
+
+    ``bond_phase = (phi_up, phi_dn)``, each ``(phi_x, phi_y)`` in radians per bond:
+    ``Twist.flux_of((L1, L2), +1)`` and ``(.., -1)``.
+    """
+    (ux, uy), (vx, vy) = bond_phase
+    Rx = dx - L1 if dx > L1 // 2 else dx
+    Ry = dy - L2 if dy > L2 // 2 else dy
+    steps = np.asarray(_BOND_STEPS, dtype=float)
+    d1, d2 = np.meshgrid(np.arange(len(_BOND_STEPS)), np.arange(len(_BOND_STEPS)),
+                         indexing="ij")
+    rdn = np.array([Rx, Ry], dtype=float) + steps[d2.ravel()] - steps[d1.ravel()]
+    up = np.exp(1j * (ux * Rx + uy * Ry))
+    down = np.exp(1j * (vx * rdn[:, 0] + vy * rdn[:, 1]))
+    return up, down, up * down
+
+
+def _spin_flip_local(pairs, state, wf, log_amps, chunk=16, phase=None):
     """Local estimator of 1/2 (S^+_i S^-_j + S^-_i S^+_j) for pairs (i, j), i != j.
 
     S^+_i = c^dag_{i,up} c_{i,dn}, S^-_i = c^dag_{i,dn} c_{i,up}. Returns shape
     (len(pairs), N_mc). The pairs are evaluated `chunk` at a time, since every
     pair holds N_mc connected configurations in memory.
+
+    ``phase`` (one complex number per pair, or None) dresses the two terms as
+    1/2 (phase S^+_i S^-_j + phase* S^-_i S^+_j): the gauge phase a spin flip carries
+    under the spin APBC (``spin_flip_dressing``).  None is the old, undressed path.
     """
     pairs = np.asarray(pairs).reshape(-1, 2)
     n = len(pairs)
@@ -251,9 +296,34 @@ def _spin_flip_local(pairs, state, wf, log_amps, chunk=16):
                 * Cdn_dag(site=J, coupling=one) * Cup(site=J, coupling=one))
         S_mp = (Cdn_dag(site=I, coupling=one) * Cup(site=I, coupling=one)
                 * Cup_dag(site=J, coupling=one) * Cdn(site=J, coupling=one))
-        out.append(0.5 * (_offdiag_local(S_pm, wf, state, log_amps)
-                          + _offdiag_local(S_mp, wf, state, log_amps)))
+        if phase is None:
+            out.append(0.5 * (_offdiag_local(S_pm, wf, state, log_amps)
+                              + _offdiag_local(S_mp, wf, state, log_amps)))
+        else:
+            ph = jnp.asarray(np.concatenate([phase, np.repeat(phase[:1], (-n) % chunk)])
+                             [k:k+chunk])[:, None]
+            out.append(0.5 * (ph * _offdiag_local(S_pm, wf, state, log_amps)
+                              + jnp.conj(ph) * _offdiag_local(S_mp, wf, state, log_amps)))
     return jnp.concatenate(out, axis=0)[:n]
+
+
+def spin_flip_dressing(L1, L2, dx, dy, spin_phase):
+    """e^{i s (phi_up - phi_dn) . R} for S^+_i S^-_j, R = r_j - r_i = (dx, dy) in the
+    minimum image, with ``spin_phase`` = (phi_up - phi_dn) per axis (the bond phases of
+    the run's Twist) and s the sign fixed by the ED check (check_spin_flip_dressing.py).
+    S^+_i S^-_j moves an up electron j -> i and a down electron i -> j, so a gauge
+    transformation of the down spins alone, which is what separates the spin APBC from
+    the charge APBC, shows up as a phase linear in R."""
+    dx = dx - L1 if dx > L1 // 2 else dx
+    dy = dy - L2 if dy > L2 // 2 else dy
+    return np.exp(SPIN_FLIP_SIGN * 1j * (spin_phase[0] * dx + spin_phase[1] * dy))
+
+
+#: the sign s of ``spin_flip_dressing``, fixed against ED (scratch check, 2026-12-21,
+#: 3x4 Ne = 8 U = -4): with s = -1 the dressed spin-APBC 1/2 <S^+_i S^-_j + h.c.> equals
+#: the charge-APBC one to 1.2e-16 for every pair; with s = +1 they differ by 6.4e-2, and
+#: the raw (undressed) ones by 3.2e-2
+SPIN_FLIP_SIGN = -1
 
 
 def _SdotS_local(pairs, sz, state, wf, log_amps, chunk=16):
@@ -368,7 +438,8 @@ def cheap_displacements(L1, L2):
 
 
 def calculate_paircorrs(L1, L2, state, wf, action, key, filename,
-                        ext="", run="", nsweeps=1, chunk=16, channels=None, cheap=True):
+                        ext="", run="", nsweeps=1, chunk=16, channels=None, cheap=True,
+                        bond_phase=None):
     """Translationally averaged pair-pair correlations in every symmetry channel.
 
     The pair operator on bond d of site r is Delta(r, d) = c_up(r) c_dn(r + delta_d), and a
@@ -410,6 +481,15 @@ def calculate_paircorrs(L1, L2, state, wf, action, key, filename,
     so a cheap run's Phi averages over fewer shells than a full one's -- comparable
     between cheap runs, and worth redoing at ``cheap=False`` before a number goes in a
     paper.
+
+    ``bond_phase = (phi_up, phi_dn)``: the bond phases of a twisted Hamiltonian (the
+    spin APBC).  Every slot is then dressed with the Peierls phase of the electrons it
+    moves (``pair_dressing``), so the file holds the gauge-covariant correlations -- the
+    ones of the gauge in which the bulk bonds are real -- and not raw numbers that
+    carry the gauge.  The dressed means are real up to sampling noise (time reversal);
+    the largest imaginary part is printed, and the real part is stored (``_stats``
+    keeps the real part, as it always has).  None (the
+    default) is the untwisted measurement exactly as before.
 
     Saves [res, res_var] of shape (2, L1, L2, 4) per channel to
     results/<channel>_pair_<filename>.npy, the d-wave one exactly where it used to go, and
@@ -462,6 +542,7 @@ def calculate_paircorrs(L1, L2, state, wf, action, key, filename,
         print(f"  pair: cheap -- pair terms at {len(paired)} of {L1 * L2} displacements "
               "(x axis, y axis, diagonal; the rest NaN); one-body g(R) at all of them",
               flush=True)
+    worst_imag = 0.0
     for dx, dy in every:
         targets = np.array([
             site_at[((x + dx) % L1, (y + dy) % L2)] for x, y in zip(cx, cy)
@@ -469,7 +550,13 @@ def calculate_paircorrs(L1, L2, state, wf, action, key, filename,
         up_local = _sum_offdiag_terms(
             _pair_up_operator, [targets, origins], up_couplings,
             state, wf, log_amps, chunk)
+        if bond_phase is not None:
+            up_phase, down_phase, pair_phase = pair_dressing(L1, L2, dx, dy, bond_phase)
+            up_local = up_local * up_phase
         up_mean, up_var = _stats(up_local[None, :])
+        if bond_phase is not None:
+            # _stats keeps the real part; the imaginary part is the check, read here
+            worst_imag = max(worst_imag, float(abs(jnp.imag(jnp.mean(up_local)))))
         if (dx, dy) not in paired:
             for name in channels:
                 res[name][dx, dy, 1], res_var[name][dx, dy, 1] = up_mean[0], up_var[0]
@@ -486,11 +573,23 @@ def calculate_paircorrs(L1, L2, state, wf, action, key, filename,
             bond_couplings, group_of_term, n_groups, state, wf, log_amps, chunk)
 
         for name, weight in weights.items():
-            pair_mean, pair_var = _stats((weight @ pair_block)[None, :])
-            down_mean, down_var = _stats((weight @ down_block)[None, :])
+            if bond_phase is None:
+                pair_mean, pair_var = _stats((weight @ pair_block)[None, :])
+                down_mean, down_var = _stats((weight @ down_block)[None, :])
+            else:
+                # the phases are constant over the samples, so they ride on the weights
+                pair_local = (weight * jnp.asarray(pair_phase)) @ pair_block
+                down_local = (weight * jnp.asarray(down_phase)) @ down_block
+                pair_mean, pair_var = _stats(pair_local[None, :])
+                down_mean, down_var = _stats(down_local[None, :])
+                worst_imag = max(worst_imag, float(abs(jnp.imag(jnp.mean(pair_local)))),
+                                 float(abs(jnp.imag(jnp.mean(down_local)))))
             res[name][dx, dy] = pair_mean[0], up_mean[0], down_mean[0], 0.0
             res_var[name][dx, dy] = pair_var[0], up_var[0], down_var[0], pair_var[0]
 
+    if bond_phase is not None:
+        print(f"  pair: dressed with the bond phases {bond_phase}; largest imaginary "
+              f"part of a dressed mean {worst_imag:.2e} (zero up to noise)", flush=True)
     for name in channels:
         # NaN * anything is NaN, so the unmeasured displacements stay NaN here too
         res[name][..., 3] = res[name][..., 0] - res[name][..., 1] * res[name][..., 2]
@@ -616,6 +715,83 @@ def calculate_spincorrs(L1, L2, state, wf, action, key, filename, ext="", run=""
 
     _save(run, ext, "SS", filename, jnp.array([res, res_var]))
     print("SS", res, res.shape)
+    return res, res_var, state
+
+
+def calculate_spin_structure(L1, L2, state, wf, action, key, filename, ext="", run="",
+                             nsweeps=1, repeats=1, chunk=16, spin_phase=None):
+    """The spin structure factor S(q) = <S_q . S_-q>/N at every lattice momentum, per sample.
+
+        S(q) = S_zz(q) + T(q),    S_zz(q) = <|S^z_q|^2>/N,
+        T(q) = sum_R e^{-i q.R} <1/2 (S^+_0 S^-_R + S^-_0 S^+_R)>,   q = 2 pi (m/L1, n/L2)
+
+    S_zz is read off the samples over every pair of sites (|FFT of the S^z map|^2 / N).
+    The transverse T needs amplitude ratios, so it is taken from the 4 central origins of
+    ``calculate_spincorrs`` against every site (the R = 0 term is the diagonal
+    1/2 (n_up (1 - n_dn) + n_dn (1 - n_up))) and averaged over them; the ansatz is an
+    exact K = 0 eigenstate, so every origin gives the same expectation.  Both are summed
+    per sample, so the stored variance is that of S(q) itself -- unlike ``spin``, whose
+    per-pair variances cannot give it.  ``repeats`` > 1 pools re-sampled batches as in
+    ``calculate_densitycorrs``; the default is one, since the spin flips evaluate the
+    network (it is not a DIAGONAL group).
+
+    For a singlet T = 2 S_zz; the ratio is a check of the spin of the state.
+
+    Under the spin APBC ``spin_phase`` = (phi_up - phi_dn) per axis dresses the spin
+    flips (``spin_flip_dressing``): S^z is gauge invariant, S^+_i S^-_j is not.
+
+    Saves [res, res_var], each (L1, L2, 3) with channels (S, S_zz, T), to
+    results/<run>/Sq/Sq_<filename>.npy.
+    """
+    lattice = state.lattice
+    N = lattice.Ns
+    cx, cy = _grid(lattice, L1, L2)
+    central = np.flatnonzero(np.isin(cx, [L1//2 - 1, L1//2]) & np.isin(cy, [L2//2 - 1, L2//2]))
+    pairs = np.array([(i, j) for i in central for j in range(N) if j != i])
+    phase = None
+    if spin_phase is not None:
+        phase = np.array([spin_flip_dressing(L1, L2, (cx[j] - cx[i]) % L1,
+                                             (cy[j] - cy[i]) % L2, spin_phase)
+                          for i, j in pairs])
+    # e^{-i q.R} of every (origin, target) pair, R = r_j - r_i, for all q at once
+    qx = 2 * np.pi * np.arange(L1) / L1
+    qy = 2 * np.pi * np.arange(L2) / L2
+
+    def fourier(i, j):
+        Rx, Ry = (cx[j] - cx[i]) % L1, (cy[j] - cy[i]) % L2
+        return np.exp(-1j * (qx[:, None, None] * Rx + qy[None, :, None] * Ry))  # (L1, L2, n)
+
+    repeats = max(int(repeats), 1)
+    batches = []
+    for _ in range(repeats):
+        key, sub = jax.random.split(key)
+        state, log_amps = _fresh_samples(state, wf, action, sub, nsweeps)
+        n_u, n_d, sz, _ = _occupations(state)                     # (N, N_mc)
+        N_mc = sz.shape[1]
+        grid = jnp.zeros((L1, L2, N_mc), dtype=sz.dtype).at[cx, cy].set(sz)
+        Szz = jnp.abs(jnp.fft.fft2(grid, axes=(0, 1))) ** 2 / N   # (L1, L2, N_mc)
+
+        T = jnp.zeros((L1, L2, N_mc), dtype=jnp.complex128)
+        diag = 0.5 * (n_u * (1 - n_d) + n_d * (1 - n_u))          # R = 0, every origin
+        T = T + jnp.mean(diag[central], axis=0)[None, None, :]
+        block = 16 * chunk
+        for k in range(0, len(pairs), block):
+            p = pairs[k:k+block]
+            local = _spin_flip_local(p, state, wf, log_amps, chunk=chunk,
+                                     phase=None if phase is None else phase[k:k+block])
+            T = T + jnp.einsum("abn,nm->abm", jnp.asarray(fourier(p[:, 0], p[:, 1])),
+                               local) / len(central)
+        batches.append([_stats(x) for x in (Szz + T, Szz, T)])
+    pooled = [_pool([b[c] for b in batches]) for c in range(3)]
+    res = np.stack([m for m, _ in pooled], axis=-1)
+    res_var = np.stack([v / repeats for _, v in pooled], axis=-1)
+    _save(run, ext, "Sq", filename, jnp.array([res, res_var]))
+    if L1 % 2 == 0 and L2 % 2 == 0:
+        Q = (L1 // 2, L2 // 2)
+        err = np.sqrt(res_var[Q] / N_mc)
+        print(f"  S(pi,pi) = {res[Q][0]:.5f} +- {err[0]:.5f}   (S_zz {res[Q][1]:.5f}, "
+              f"T {res[Q][2]:.5f}, T / 2 S_zz = {res[Q][2] / (2 * res[Q][1]):.3f})",
+              flush=True)
     return res, res_var, state
 
 

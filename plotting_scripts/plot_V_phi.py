@@ -79,6 +79,7 @@ PDF is the deliverable and a PNG beside it would be a second copy to keep in ste
 import argparse
 import fnmatch
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -199,11 +200,18 @@ def build_args():
                         "Phi page: |U| sqrt(P_0(inf)) off the on-site pair plateau, a BCS fit "
                         "to n(k), and the mean-field gap at the same density, with T_pair = "
                         "Delta/1.764 on the right axis (gap_estimates.py; default: on)")
+    p.add_argument("--highlights_title", default=None, metavar="TEXT",
+                   help="replace the highlights page's whole header line (the run summary "
+                        "and the crossing notes) with TEXT, e.g. for a slide")
     p.add_argument("--highlights", action=argparse.BooleanOptionalAction, default=True,
                    help="a last page with the three numbers the sweep is for side by "
                         "side -- the extended-s Phi of every lattice, rho_s, and m*/m -- "
                         "and nothing else on it.  The other pages examine one quantity "
                         "each; this is the argument they add up to (default: on)")
+    p.add_argument("--spin_docc", action=argparse.BooleanOptionalAction, default=True,
+                   help="a last page with the double occupancy n_d and the staggered "
+                        "spin structure factor S(pi,pi) of the full S.S against |U|, per "
+                        "lattice (spin_docc_page; default: on)")
     p.add_argument("--two_scales", action=argparse.BooleanOptionalAction, default=True,
                    help="a page of the two temperature scales the gap and the stiffness "
                         "imply -- T* = Delta/1.764 (pair formation) and T_BKT = "
@@ -218,6 +226,14 @@ def build_args():
                         "says the pairs are correlated at long range, this says whether "
                         "they flow (default: on, skipped with a printed line where there "
                         "is no twisted run or no stiffness.py)")
+    p.add_argument("--geometry", choices=("all", "square", "rectangle"), default="all",
+                   help="only the runs on square (L x L) or on rectangular (Lx != Ly) "
+                        "lattices: the sweeps, and every lattice the stiffness, highlights "
+                        "and two-scales pages collect.  With a geometry the default output "
+                        "is summary_<modes>_<geometry>.pdf.  A geometry whose sweeps have "
+                        "no pair observables (the spin-APBC rectangles) gets the twist pages "
+                        "only: the sweeps' optimization curves, the stiffness page and "
+                        "rho_s, m*/m (default: %(default)s)")
     p.add_argument("--stiffness_run", default="*flux*", metavar="PATTERN",
                    help="which twisted runs the stiffness page reads (default: every "
                         "flux run under --states)")
@@ -294,6 +310,15 @@ def build_args():
     return p
 
 
+def _geometry_ok(manifest, geometry):
+    """whether a run's lattice is of `geometry`: 'all', 'square' (Lx == Ly) or
+    'rectangle' (Lx != Ly).  An old manifest without Lx/Ly is square (L x L)."""
+    if geometry == "all":
+        return True
+    square = isinstance(_flux_size(manifest), int)
+    return square if geometry == "square" else not square
+
+
 def pick_runs(args):
     """{(L, Ne): {mode: (dir, manifest)}} -- the V and V^d sweep of every doping measured.
 
@@ -308,6 +333,14 @@ def pick_runs(args):
         manifest = json.loads(path.read_text())
         mode = manifest.get("mode")
         if mode not in MODES:
+            continue
+        if not _geometry_ok(manifest, args.geometry):
+            continue
+        if manifest.get("spin_apbc"):
+            # run_fnqs.py skips the pair groups under the spin APBC (they carry a gauge
+            # phase), so there is nothing for this summary -- and the _sapbc / L8x10 stems
+            # do not parse with plot_nqs.TAG_RE
+            print(f"  {name}: spin-APBC run, no pair observables -- skipped")
             continue
         runs = [Run(s["stem"], args.results, args.states) for s in manifest["systems"]]
         measured = sum(r.has(f"{CHANNELS['d'][0]}_pair") for r in runs)
@@ -781,6 +814,8 @@ def split_current_row(mod, lattices, axes):
                             capsize=2.5, lw=1.0, alpha=0.85,
                             mfc=colours[k] if key == "J_hf" else SURFACE,
                             label=mod.label_of(row[1]))
+                if hasattr(mod, "mark_excluded"):     # the --trim cut, crossed out
+                    mod.mark_excluded(ax, full["theta"], full[key] / N, full["fit"])
             ax.axhline(0.0, color=GRID, lw=1.0)
             ax.axvline(0.0, color=GRID, lw=1.0)
             ax.set_xlabel(rf"$\theta_{mod.theta_symbol(found)}/\pi$")
@@ -794,6 +829,131 @@ def split_current_row(mod, lattices, axes):
         legend(ax_h, fontsize=6.5)
 
 
+def derivative_of_current(f_J, grid):
+    """d2E/dtheta2 that a current fit asserts, on theta/pi = `grid`: the fit
+    dE/dtheta = sum_i c_i x^{p_i} (x = pi theta) differentiated term by term,
+    sum_i p_i c_i x^{p_i - 1}.  At theta = 0 it is the fitted slope -- the d2E the
+    quoted rho_s is made from -- and away from it the cubic term bends it."""
+    x = np.pi * np.asarray(grid, dtype=float)
+    return sum(power * c * x ** (power - 1)
+               for c, power in zip(f_J["coef"], f_J["powers"]) if power > 0)
+
+
+def has_reweight(lattices):
+    """True where some run of some lattice has a `reweight` measurement"""
+    return any(row[1].get("_reweight") is not None for found in lattices for row in found)
+
+
+def reweight_row(mod, lattices, axes):
+    """E(theta) - E(0) per site on the theta = 0 member's own samples, reweighted to each
+    twist (`observables_twist.calculate_reweight`, the `reweight` group), one panel per
+    lattice, with the J_HF + R fit integrated as in the row above.
+
+    The row above measures each twist on its own batch, so a difference carries two
+    batches' noise; here one batch serves every twist and its noise cancels in the
+    difference.  A point whose effective sample fraction is below 0.5 is drawn open:
+    there the reweighting is not to be trusted.  A lattice without the measurement says
+    so in its panel."""
+    for ax, found in zip(axes, lattices):
+        colours = mod.page_colours(found)
+        tag = lattice_tag(found)
+        drawn = 0
+        for k, row in enumerate(found):
+            rw = row[1].get("_reweight")
+            if rw is None:
+                continue
+            N = mod.per_site(row)
+            marker = MARKERS[k % len(MARKERS)]
+            ok = rw["ess"] >= 0.5
+            ax.errorbar(rw["theta"], rw["dE"] / N, yerr=rw["dE_err"] / N, color=colours[k],
+                        marker=marker, ms=5, capsize=2.5, lw=0, elinewidth=1.0,
+                        label=mod.label_of(row[1]))
+            if (~ok).any():
+                ax.plot(rw["theta"][~ok], rw["dE"][~ok] / N, ls="none", marker=marker,
+                        ms=5, mfc=SURFACE, mec=colours[k], zorder=5)
+            f = row[12]["fit"] if row[12] is not None else row[8]
+            if f is not None:
+                theta = row[12]["theta"] if row[12] is not None else row[9]
+                grid = np.linspace(np.min(theta), np.max(theta), 200)
+                ax.plot(grid, integrated_current(f, grid) / N, color=colours[k], lw=1.6,
+                        alpha=0.9, zorder=3)
+            drawn += 1
+        if not drawn:
+            ax.text(0.5, 0.5, "no `reweight` measurement on this lattice",
+                    transform=ax.transAxes, ha="center", va="center", fontsize=9,
+                    color=INK_MUTED)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.set_title(tag.rstrip(": "), fontsize=9.5, color=INK, pad=6)
+            continue
+        ax.axhline(0.0, color=GRID, lw=1.0)
+        ax.axvline(0.0, color=GRID, lw=1.0)
+        ax.set_xlabel(rf"$\theta_{mod.theta_symbol(found)}/\pi$")
+        ax.set_ylabel(r"$[E(\theta) - E(0)]\,/\,N$   $[t]$")
+        ax.set_title(tag + r"$E(\theta) - E(0)$ per site, reweighted from the $\theta = 0$ "
+                     r"samples", fontsize=9.5, color=INK, pad=6)
+        legend(ax, fontsize=6.5)
+        style(ax)
+
+
+def has_curvature(lattices):
+    """True where some run of some lattice has a `curvature` measurement"""
+    return any(row[1].get("_curvature") is not None for found in lattices for row in found)
+
+
+def curvature_row(mod, lattices, axes):
+    """d2E/dtheta2 per site at each twist, one panel per lattice: the one-batch
+    curvature (`observables_twist.calculate_curvature`, the opt-in `curvature` group),
+    beside the current fit's own d2E.
+
+    The marker convention is the dE/dtheta row's: filled is the Hellmann-Feynman part
+    (d<J_HF>/dtheta), open the full derivative of the variational energy.  The solid
+    curve is the J_HF + R fit of the row above, differentiated -- the slope the quoted
+    rho_s is read from, at theta = 0 -- so a point on its curve says the two routes
+    agree, and the one-batch number needs no fit across twists at all.  A lattice with
+    no curvature file says so in its panel."""
+    for ax, found in zip(axes, lattices):
+        colours = mod.page_colours(found)
+        tag = lattice_tag(found)
+        drawn = 0
+        for k, row in enumerate(found):
+            cv = row[1].get("_curvature")
+            N = mod.per_site(row)
+            if cv is not None:
+                marker = MARKERS[k % len(MARKERS)]
+                ax.errorbar(cv["theta"], cv["hf"] / N, yerr=cv["hf_err"] / N,
+                            color=colours[k], marker=marker, ms=5, capsize=2.5, lw=1.0,
+                            alpha=0.85, label=mod.label_of(row[1]))
+                ax.errorbar(cv["theta"], cv["d2E"] / N, yerr=cv["d2E_err"] / N,
+                            color=colours[k], marker=marker, ms=5, capsize=2.5, lw=1.0,
+                            ls=(0, (4, 2)), alpha=0.85, mfc=SURFACE)
+                drawn += 1
+            f = row[12]["fit"] if row[12] is not None else row[8]
+            if cv is not None and f is not None:
+                theta = row[12]["theta"] if row[12] is not None else row[9]
+                grid = mod.fit_grid(theta, f) if hasattr(mod, "fit_grid") else \
+                    np.linspace(np.min(theta), np.max(theta), 200)
+                ax.plot(grid, derivative_of_current(f, grid) / N, color=colours[k],
+                        lw=1.6, alpha=0.9, zorder=3)
+        if not drawn:
+            ax.text(0.5, 0.5, "no `curvature` measurement on this lattice",
+                    transform=ax.transAxes, ha="center", va="center", fontsize=9,
+                    color=INK_MUTED)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.set_title(tag.rstrip(": "), fontsize=9.5, color=INK, pad=6)
+            continue
+        ax.axhline(0.0, color=GRID, lw=1.0)
+        ax.axvline(0.0, color=GRID, lw=1.0)
+        ax.set_xlabel(rf"$\theta_{mod.theta_symbol(found)}/\pi$")
+        ax.set_ylabel(rf"$\mathrm{{d}}^2E/\mathrm{{d}}\theta_{mod.theta_symbol(found)}^2"
+                      r" \,/\, N$   $[t]$")
+        ax.set_title(tag + r"$\mathrm{d}^2E/\mathrm{d}\theta^2$, one batch per twist",
+                     fontsize=9.5, color=INK, pad=6)
+        legend(ax, fontsize=6.5)
+        style(ax)
+
+
 def stiffness_summary_page(mod, found, extra=()):
     """the stiffness story on one sheet: what was measured, then what it means.
 
@@ -803,8 +963,12 @@ def stiffness_summary_page(mod, found, extra=()):
       dE/dtheta     its derivative by both estimators -- J_HF filled, J_HF + R open --
                     so that the Hellmann-Feynman error is a visible gap between two
                     series rather than a number folded into a fit
+      d2E/dtheta2   only where a run measured the `curvature` group: the second
+                    derivative from one batch per twist, against the current fit's
+                    own slope -- a route to rho_s with no fit across twists
       rho_s         the curvature of the second, per site and in L^2 units
-      m*/m          the band mass that curvature implies
+      m*/m          the band mass that curvature implies (one lattice only; with
+                    several the bottom row is rho_s per lattice instead)
 
     The top row is data and the bottom row is inference, so a reader who distrusts the
     bottom can check it against the top on the same sheet.  Every panel is
@@ -814,8 +978,8 @@ def stiffness_summary_page(mod, found, extra=()):
     """
     # one row of measured E(theta) and dE/dtheta per lattice: the --stiffness_run
     # lattice first, then each `extra` one (L = 12 beside L = 8), and the inference
-    # row last.  rho_s and m*/m stay the first lattice's alone -- the highlights page
-    # draws every lattice against |U|
+    # row last.  With one lattice that row is rho_s and m*/m; with more it is rho_s
+    # alone, one panel per lattice under its own columns
     # then one row with J_HF and J_HF + R on separate axes, per lattice side by side,
     # so each estimator can be read without the other on top of it
     lattices = [found] + list(extra)
@@ -823,42 +987,112 @@ def stiffness_summary_page(mod, found, extra=()):
     # three rows: E(theta) of every lattice side by side, then J_HF and J_HF + R on
     # separate axes per lattice, then the inference.  The combined dE/dtheta panel the
     # middle row replaces overlaid the two estimators; apart they read plainly
-    nrow = 3
+    # two optional rows, each only where some run measured its group (2026-12-21):
+    # E(theta) - E(0) reweighted from the theta = 0 samples (`reweight`) second, under the
+    # independently measured E(theta) it is the low-noise version of, and d2E/dtheta2
+    # (`curvature`) between the currents and the inference.  Without either the page is
+    # the three rows it was
+    rw = has_reweight(lattices)
+    curv = has_curvature(lattices)
+    nrow = 3 + rw + curv
+    last = nrow - 1
     fig = plt.figure(figsize=(13.4, 4.7 * nrow), layout="constrained", facecolor=SURFACE)
     grid = fig.add_gridspec(nrow, 2 * nlat)
+    r = 0
     for i, found_x in enumerate(lattices):
-        measured_row(mod, found_x, fig.add_subplot(grid[0, 2 * i:2 * i + 2]), None,
+        measured_row(mod, found_x, fig.add_subplot(grid[r, 2 * i:2 * i + 2]), None,
                      lattice_tag(found_x) if extra else "")
-    split_current_row(mod, lattices, [fig.add_subplot(grid[1, j]) for j in range(2 * nlat)])
-    ax_rho = fig.add_subplot(grid[2, :nlat])
-    ax_m = fig.add_subplot(grid[2, nlat:])
-
-    x, xlabel = mod.swept_axis(found)
-    mod.stiffness_panel(ax_rho, found, x, xlabel)
-    ax_rho.set_title(r"the superfluid stiffness $\rho_s = L^2 (\mathrm{d}^2E/"
-                     r"\mathrm{d}\theta^2)/N$", fontsize=9.5, color=INK, pad=6)
-    mod.stiffness_panel(ax_m, found, x, xlabel, key="m_star", err_key="m_star_err",
-                        reference=None, ylabel=r"$m^*/m$")
-    ax_m.axhline(1.0, color=REF_C, lw=1.4, ls="--")
-    ax_m.set_title(r"the band mass it implies, $m^*/m = \rho_s^{\,0}/\rho_s$   "
-                   r"(dashed: the free band)", fontsize=9.5, color=INK, pad=6)
+    r += 1
+    if rw:
+        reweight_row(mod, lattices,
+                     [fig.add_subplot(grid[r, 2 * i:2 * i + 2]) for i in range(nlat)])
+        r += 1
+    split_current_row(mod, lattices, [fig.add_subplot(grid[r, j]) for j in range(2 * nlat)])
+    r += 1
+    if curv:
+        curvature_row(mod, lattices,
+                      [fig.add_subplot(grid[r, 2 * i:2 * i + 2]) for i in range(nlat)])
+    rho_title = (r"the superfluid stiffness $\rho_s = L^2 (\mathrm{d}^2E/"
+                 r"\mathrm{d}\theta^2)/N$")
+    if extra:
+        # one rho_s panel per lattice, under that lattice's own columns, on one y
+        # range so the two sizes read against each other (m*/m dropped here on
+        # request, 2026-12-18; the standalone stiffness page still draws it)
+        rho_axes = [fig.add_subplot(grid[last, 2 * i:2 * i + 2]) for i in range(nlat)]
+        for ax, found_x in zip(rho_axes, lattices):
+            x, xlabel = mod.swept_axis(found_x)
+            mod.stiffness_panel(ax, found_x, x, xlabel)
+            ax.set_title(lattice_tag(found_x) + rho_title, fontsize=9.5, color=INK, pad=6)
+        lo = min(ax.get_ylim()[0] for ax in rho_axes)
+        hi = max(ax.get_ylim()[1] for ax in rho_axes)
+        xlo = min(ax.get_xlim()[0] for ax in rho_axes)
+        xhi = max(ax.get_xlim()[1] for ax in rho_axes)
+        for ax in rho_axes:
+            ax.set_ylim(lo, hi)
+            ax.set_xlim(xlo, xhi)
+    else:
+        ax_rho = fig.add_subplot(grid[last, :nlat])
+        ax_m = fig.add_subplot(grid[last, nlat:])
+        x, xlabel = mod.swept_axis(found)
+        mod.stiffness_panel(ax_rho, found, x, xlabel)
+        ax_rho.set_title(rho_title, fontsize=9.5, color=INK, pad=6)
+        mod.stiffness_panel(ax_m, found, x, xlabel, key="m_star", err_key="m_star_err",
+                            reference=None, ylabel=r"$m^*/m$")
+        ax_m.axhline(1.0, color=REF_C, lw=1.4, ls="--")
+        ax_m.set_title(r"the band mass it implies, $m^*/m = \rho_s^{\,0}/\rho_s$   "
+                       r"(dashed: the free band)", fontsize=9.5, color=INK, pad=6)
 
     top = (r"top: $E(\theta)$" + ("" if not extra else ", one panel per lattice")
            + r"; middle: $J_{\mathrm{HF}}$ and $J_{\mathrm{HF}} + R$ apart")
-    bottom = ("bottom row" if not extra else
-              "bottom row, " + lattice_tag(found).rstrip(": ") + " only")
+    bottom = ("bottom row" if not extra else r"bottom row: $\rho_s$ per lattice")
     fig.suptitle(
         r"superfluid stiffness from a small charge flux:  "
         r"$E(\theta) = E_0 + \frac{1}{2}\,(\mathrm{d}^2E/\mathrm{d}\theta^2)\,"
-        r"\theta^2$,   $\rho_s = L^2 (\mathrm{d}^2E/\mathrm{d}\theta^2)/N$,   "
-        r"$m^*/m = \rho_s^{\,0}/\rho_s$"
-        "\n"
+        r"\theta^2$,   $\rho_s = L^2 (\mathrm{d}^2E/\mathrm{d}\theta^2)/N$"
+        + ("" if extra else r",   $m^*/m = \rho_s^{\,0}/\rho_s$")
+        + "\n"
         + top + ": what was measured, at each twist -- the solid curve on the left is "
-        "the full-current fit integrated, not a second fit.   " + bottom + ": what that "
+        "the full-current fit integrated, not a second fit.\n" + bottom + ": what that "
         "curvature means, across the sweep -- filled is the full derivative, open "
-        "Hellmann-Feynman alone",
+        "Hellmann-Feynman alone"
+        + (("\n" + r"second row: $E(\theta) - E(0)$ on the $\theta = 0$ member's own "
+            r"samples, reweighted by $|\psi_\theta/\psi_0|^2$ (the `reweight` group): one "
+            r"batch for every twist, so its noise cancels in the differences; open markers: "
+            r"effective sample fraction $< 0.5$") if rw else "")
+        + (("\n" + r"$\mathrm{d}^2E/\mathrm{d}\theta^2$ row: measured on one batch "
+            r"per twist (the `curvature` group) -- filled its Hellmann-Feynman part, open "
+            r"the full derivative; the curve is the $J_{\mathrm{HF}} + R$ fit "
+            r"differentiated, whose value at $\theta = 0$ is the quoted $\rho_s$")
+           if curv else "")
+        + (("\n" + r"$\rho_s$ panel, where measured: "
+            + (r"diamonds: $E(\theta) - E(0)$ reweighted, fitted "
+               r"$b\theta + \frac{1}{2}\,(\mathrm{d}^2E/\mathrm{d}\theta^2)\,\theta^2 + q\theta^4$ "
+               r"(error bar: the upper "
+               r"bound for twists correlated through the one batch)" if rw else "")
+            + (";\n" if rw and curv else "")
+            + (r"down triangles: the one-batch full $\mathrm{d}^2E/\mathrm{d}\theta^2$ at "
+               r"$\theta = 0$, no fit" if curv else "")
+            + r" (both moved sideways by $\pm 0.12$ so they do not hide the current-fit points)")
+           if rw or curv else "")
+        + _trim_note(found, *extra),
         fontsize=8.5, color=INK_MUTED)
     return fig
+
+
+def _trim_note(*lattices):
+    """the subtitle line for the stiffness.py --trim cut, empty where no run was cut"""
+    cut = []
+    for found in lattices:
+        for row in found:
+            f = row[12]["fit"] if row[12] is not None else row[8]
+            if f is not None and f.get("cut") is not None:
+                cut.append(f["cut"])
+    if not cut:
+        return ""
+    return ("\n" + r"$\times$: a twist left out of the current fits -- where "
+            r"$\mathrm{d}E/\mathrm{d}\theta$ curves (cubic term $> 2\sigma$ on the full "
+            rf"window) the twists at the largest $|\theta|$ are dropped ({len(cut)} "
+            "run(s) and axes)")
 
 
 def stiffness_page(args):
@@ -889,7 +1123,7 @@ def stiffness_page(args):
         # first one's; read one lattice at a time, as the highlights page does
         first = (_flux_size(found[0][1]), int(found[0][1]["Ne"]))
         extra = []
-        for key, pattern in sorted(flux_groups(args.states).items(), key=_lattice_order):
+        for key, pattern in sorted(flux_groups(args.states, args.geometry).items(), key=_lattice_order):
             if key == first:
                 continue
             got_x = stiffness_data(args, f"stiffness page, $L={key[0]}$", run=pattern)
@@ -984,7 +1218,7 @@ def highlights_page(data, dopings, modes, args, colour_of, marker_of, runs=None)
     # --- the stiffness and the mass, from the twisted runs -----------------------
     # one collect per lattice, not one for all of them: see `flux_groups`
     by_lattice, free = {}, {}
-    for key, pattern in sorted(flux_groups(args.states).items(), key=_lattice_order):
+    for key, pattern in sorted(flux_groups(args.states, args.geometry).items(), key=_lattice_order):
         got = stiffness_data(args, f"highlights page, $L={key[0]}$", run=pattern)
         if got is None:
             continue
@@ -997,24 +1231,34 @@ def highlights_page(data, dopings, modes, args, colour_of, marker_of, runs=None)
             values = mod.rho_of(row, True)        # the full derivative: J_HF + R
             if values is None:
                 continue
-            pts.append((abs(float(row[1].get("system", {}).get("U", np.nan))), values))
+            pts.append((abs(float(row[1].get("system", {}).get("U", np.nan))), values,
+                        mod.axis_of(row[1])))
             free.setdefault(key, []).append(values["free"])
         # a lattice twisted at one coupling only is drawn too, as a lone marker at its
         # own |U| (it was left off for a while: it had been misplaced at |U| = 0)
         if pts:
-            by_lattice[key] = sorted(pts, key=lambda q: q[0])
+            by_lattice[key] = sorted(pts, key=lambda q: (q[2], q[0]))
 
     if by_lattice:
-        for key, pts in sorted(by_lattice.items()):
-            xs = np.array([q[0] for q in pts])
-            for ax, name, err_name in ((ax_rho, "rho_s", "rho_s_err"),
-                                       (ax_m, "m_star", "m_star_err")):
-                ax.errorbar(xs, [q[1][name] for q in pts],
-                            yerr=[q[1][err_name] for q in pts],
-                            color=colour_of.get(key, INK), lw=1.7,
-                            marker=marker_of.get(key, MARKERS[0]), ms=6.0, mew=1.3,
-                            capsize=3, elinewidth=1.1,
-                            label=rf"$L={key[0]}$, $N_e={key[1]}$")
+        for key, pts in sorted(by_lattice.items(), key=_lattice_order):
+            # one line per twist axis: a rectangle (8x10) is read along x AND y, and
+            # joining the two into one line zigzagged between them at each |U|.  A lattice
+            # twisted along x only is drawn as before, without an axis in its label
+            axes = sorted({q[2] for q in pts})
+            for axis in axes:
+                on = [q for q in pts if q[2] == axis]
+                xs = np.array([q[0] for q in on])
+                tag = rf", $\theta_{'xy'[axis]}$" if len(axes) > 1 else ""
+                for ax, name, err_name in ((ax_rho, "rho_s", "rho_s_err"),
+                                           (ax_m, "m_star", "m_star_err")):
+                    ax.errorbar(xs, [q[1][name] for q in on],
+                                yerr=[q[1][err_name] for q in on],
+                                color=colour_of.get(key, INK), lw=1.7,
+                                ls="-" if axis == 0 else "-.",
+                                marker=marker_of.get(key, MARKERS[0]), ms=6.0, mew=1.3,
+                                mfc=None if axis == 0 else SURFACE,
+                                capsize=3, elinewidth=1.1,
+                                label=rf"$L={key[0]}$, $N_e={key[1]}${tag}")
         # no U = 0 band line on rho_s (removed 2026-12-15 on request): the free-band value
         # is still what m*/m is formed against, and the stiffness page draws it
         ax_m.axhline(1.0, color=REF_C, lw=1.4, ls="--", label="the free band")
@@ -1089,8 +1333,12 @@ def highlights_page(data, dopings, modes, args, colour_of, marker_of, runs=None)
 
     lattices = ", ".join(rf"$L={L}$" for L, _ in sorted(set(drawn_phi)))
     twisted = ("none yet" if not by_lattice else
-               ";  ".join(rf"$L={key[0]}$ at " + ", ".join(f"{q[0]:g}" for q in pts)
-                          for key, pts in sorted(by_lattice.items())))
+               ";  ".join(rf"$L={key[0]}$ at " + ", ".join(f"{u:g}" for u in sorted({q[0] for q in pts}))
+                          for key, pts in sorted(by_lattice.items(), key=_lattice_order)))
+    if args.highlights_title is not None:
+        fig.suptitle(args.highlights_title, fontsize=11, color=INK,
+                     y=1.0 + 2.0 / fig.get_figheight() / 10)
+        return fig
     fig.suptitle(
         "what the sweep says   |   the pairs appear, and the superfluid response they "
         "carry is spent as they do"
@@ -1139,7 +1387,7 @@ def two_scales_rows(dopings, modes, args, runs, what):
     import gap_estimates as ge          # for BCS_RATIO, the 1.764
 
     stiff = {}
-    for key, pattern in sorted(flux_groups(args.states).items(), key=_lattice_order):
+    for key, pattern in sorted(flux_groups(args.states, args.geometry).items(), key=_lattice_order):
         got = stiffness_data(args, f"{what}, $L={key[0]}$", run=pattern)
         if got is None:
             continue
@@ -1341,7 +1589,7 @@ def two_scales_page(data, dopings, modes, args, colour_of, marker_of, runs=None)
     return fig
 
 
-def flux_groups(states):
+def flux_groups(states, geometry="all"):
     """{(L, Ne): fnmatch pattern} for the twisted runs under `states`, one per lattice.
 
     `stiffness.collect` gives every run its own colour and refuses more runs than its
@@ -1357,7 +1605,7 @@ def flux_groups(states):
             manifest = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if manifest.get("mode") != "flux":
+        if manifest.get("mode") != "flux" or not _geometry_ok(manifest, geometry):
             continue
         groups[(_flux_size(manifest), int(manifest["Ne"]))] = None
     return {key: f"*flux_L{key[0]}_Ne{key[1]}_*" for key in groups}
@@ -1402,7 +1650,13 @@ def exact_note(args):
             "   |   the non-interacting point is EXACT (free fermions), not measured")
 
 
-def variance_page(found, dopings, modes, args, colour_of, marker_of):
+def _sites(L):
+    """the site count of a lattice key: L for L x L (an int), or 'LxxLy' for a rectangle"""
+    sides = [int(v) for v in str(L).split("x")]
+    return sides[0] * sides[-1]
+
+
+def variance_page(found, dopings, modes, args, colour_of, marker_of, reference=()):
     """the converged Var(E_loc)/N of every run drawn, all of them on one axes.
 
     plot_curves.py draws this per run, which answers "which corner of *this* sweep is
@@ -1414,6 +1668,9 @@ def variance_page(found, dopings, modes, args, colour_of, marker_of):
 
     Log y: the variance spans decades across a sweep.  A sweep of two parameters has no
     single axis to draw against and is left to its own map page, with a note.
+
+    `reference`: keys of `found` drawn thin and muted, as a scale to read the others
+    against (the square lattices on the rectangle summary's page).
     """
     import plot_curves
     # plot_curves' own defaults for the window, the outlier clip and the preference for
@@ -1448,9 +1705,13 @@ def variance_page(found, dopings, modes, args, colour_of, marker_of):
             order = np.argsort(x)
             y = np.ma.masked_invalid(np.where(grid[0] > 0, grid[0], np.nan))
             L, Ne = key
-            ax.plot(np.asarray(x)[order], y[order], color=colour_of[key], lw=1.7,
-                    marker=marker_of[key], ms=6.0, mfc=SURFACE, mew=1.4,
-                    label=rf"$L={L}$, $N_e={Ne}$  ($\delta={1.0 - Ne / L ** 2:.3f}$)")
+            ref = key in reference
+            ax.plot(np.asarray(x)[order], y[order], color=colour_of[key],
+                    lw=1.0 if ref else 1.7, alpha=0.75 if ref else 1.0,
+                    marker=marker_of[key], ms=4.5 if ref else 6.0, mfc=SURFACE,
+                    mew=1.0 if ref else 1.4, zorder=2 if ref else 3,
+                    label=rf"$L={L}$, $N_e={Ne}$  ($\delta={1.0 - Ne / _sites(L):.3f}$)"
+                          + (r",  PBC (reference)" if ref else ""))
             sources.add(source)
             drawn += 1
     if not drawn:
@@ -1463,7 +1724,8 @@ def variance_page(found, dopings, modes, args, colour_of, marker_of):
     ax.grid(axis="y", color=GRID, lw=0.8)
     ax.set_axisbelow(True)
     style(ax)
-    legend(ax, loc="upper left", ncol=1)
+    # upper right: the variance peaks at small |U| (upper left) and falls off from there
+    legend(ax, loc="upper right", ncol=1)
     ax.set_title(r"converged $\mathrm{Var}(E_{loc})/N$ over the sweep   |   "
                  + ";  ".join(sorted(sources))
                  + ("" if not skipped else
@@ -1709,6 +1971,586 @@ def gap_page(found, dopings, args, colour_of, marker_of):
     return fig
 
 
+def _geometry_suffix(args):
+    return "" if args.geometry == "all" else f"_{args.geometry}"
+
+
+def rect_variance_page(args, twisted):
+    """Var(E_loc)/N against |U| for the sweeps of the lattices in `twisted` (the ones
+    twist_summary draws), with the square lattices' sweeps under them as thin grey
+    references: whether a rectangle is converged as well as the squares at the same
+    coupling.  The same page and numbers as the square summary's variance page."""
+    found = {}
+    for path in sorted(args.states.glob("fNQS_*/foundation.json")):
+        manifest = json.loads(path.read_text())
+        key = (_flux_size(manifest), int(manifest["Ne"]))
+        if manifest.get("mode") in MODES and _geometry_ok(manifest, args.geometry) \
+                and key in twisted:
+            found.setdefault(key, {})[manifest["mode"]] = (path.parent, manifest, None)
+    if not found:
+        return None
+    own = sorted(found, key=lambda k: (_sites(k[0]), str(k[0])))
+    others = {}
+    if args.geometry != "square":
+        ref_args = argparse.Namespace(**{**vars(args), "geometry": "square"})
+        others = pick_runs(ref_args)
+    ref = sorted(others, key=lambda k: (_sites(k[0]), str(k[0])))
+    found.update(others)
+    colours = cat_colors(len(own))
+    colour_of = {**{k: colours[i] for i, k in enumerate(own)},
+                 **{k: INK_MUTED for k in ref}}
+    marker_of = {k: MARKERS[i % len(MARKERS)] for i, k in enumerate(own + ref)}
+    modes = [m for m in MODES if any(m in found[k] for k in found)]
+    return variance_page(found, ref + own, modes, args, colour_of, marker_of,
+                         reference=set(ref))
+
+
+def onsite_rows(run_dir, manifest, results):
+    """[(|U|, Phi_os, err, Delta_os, err)] of one U sweep from its onsite_pair files.
+
+    The on-site pair is gauge invariant under the spin APBC (it moves an up and a down
+    electron together, and their twists are opposite), so it is the one pair channel a
+    rectangle has.  Read here without `plot_nqs.Run`, whose stem pattern is square-only,
+    but averaged exactly as `gap_estimates.onsite_gap` does: the connected column, shells
+    in the minimum image (no x <-> y swap on a rectangle), plateau over |r| >= max(Lx,
+    Ly)/2, factor 1 -- so Phi_os = |<c_dn c_up>| and Delta_os = |U| Phi_os."""
+    from plot_nqs import shell_profile, shell_table
+    rows = []
+    for s_ in manifest["systems"]:
+        U = abs(float(s_["U"]))
+        path = Path(results) / run_dir.name / "onsite_pair" / f"onsite_pair_{s_['stem']}.npy"
+        if U == 0 or not path.exists():
+            continue
+        res, var = np.load(path)
+        nmc = int(re.search(r"_Nmc(\d+)_", s_["stem"]).group(1))
+        err = np.sqrt(np.maximum(var[..., 3], 0.0) / nmc)
+        Lx, Ly = res.shape[:2]
+        dist, y, e, _ = shell_profile(res[..., 3], err, shell_table(Lx, Ly, swap=True))
+        phi, phi_err, *_ = order_parameter(dist, y, e, (Lx, Ly), factor=1.0)
+        if phi is None or not np.isfinite(phi):
+            continue
+        phi_err = np.nan if phi_err is None else phi_err
+        rows.append((U, phi, phi_err, U * phi, U * phi_err))
+    return sorted(rows)
+
+
+def rect_highlights_page(args, twisted):
+    """the rectangle summary's last page: Phi, rho_s, m*/m, Delta and the two
+    temperatures against |U|, as the square summary's highlights page draws them, with
+    what a spin-APBC sweep has:
+
+      Phi      on-site s only, |<c_dn c_up>| -- the bond pair channels are not measured
+               under the spin APBC (they carry the gauge phase)
+      rho_s    J_HF + R, one line per twist axis (theta_y dash-dot, open markers)
+      m*/m     the same, against the U = 0 band of that axis
+      Delta    the on-site plateau |U| sqrt(P_0(inf)) only: the n(k) fit needs the
+               one-body factor of the bond pair files.  On the squares the plateau is
+               ~20% above the BCS+Z fit the square summary quotes, so the squares are
+               drawn here with the SAME estimator, as thin grey references
+      T        T* = Delta_os / 1.764 and T_BKT = (pi/8) rho_s per axis
+
+    The square lattices are drawn thin and grey in the first four panels, all of them
+    through the same readers, as a scale for the rectangle."""
+    import gap_estimates as ge
+    sweeps = {}
+    for path in sorted(args.states.glob("fNQS_*/foundation.json")):
+        manifest = json.loads(path.read_text())
+        if manifest.get("mode") != "U":
+            continue
+        key = (_flux_size(manifest), int(manifest["Ne"]))
+        rect = not isinstance(key[0], int)
+        if rect and key in twisted and _geometry_ok(manifest, args.geometry):
+            sweeps[key] = (path.parent, manifest)
+    if not sweeps:
+        return None
+    ref_found = pick_runs(argparse.Namespace(**{**vars(args), "geometry": "square"}))
+    refs = {k: (v["U"][0], v["U"][1]) for k, v in ref_found.items() if "U" in v}
+    own = sorted(sweeps, key=lambda k: (_sites(k[0]), str(k[0])))
+    ref = sorted(refs, key=lambda k: (_sites(k[0]), str(k[0])))
+    colours = cat_colors(len(own))
+    colour_of = {**{k: colours[i] for i, k in enumerate(own)}, **{k: INK_MUTED for k in ref}}
+    marker_of = {k: MARKERS[i % len(MARKERS)] for i, k in enumerate(own + ref)}
+    onsite = {k: onsite_rows(*({**sweeps, **refs}[k]), args.results) for k in own + ref}
+
+    def lab(key, extra=""):
+        L, Ne = key
+        return (rf"$L={L}$, $N_e={Ne}$" + extra
+                + (", PBC (reference)" if key in refs else ""))
+
+    def thin(key):
+        return dict(lw=1.0, alpha=0.75, ms=4.5, mew=1.0, zorder=2) if key in refs else \
+            dict(lw=1.7, ms=6.0, mew=1.3, zorder=3)
+
+    # the stiffness of every lattice drawn, per axis: {key: {axis: [(|U|, values)]}}
+    stiff = {}
+    for key, pattern in flux_groups(args.states, "all").items():
+        if key not in own and key not in ref:
+            continue
+        got = stiffness_data(args, f"rectangle highlights, $L={key[0]}$", run=pattern)
+        if got is None:
+            continue
+        mod, found = got
+        for row in found:
+            values = mod.rho_of(row, True)
+            if values is None:
+                continue
+            U = abs(float(row[1].get("system", {}).get("U", np.nan)))
+            stiff.setdefault(key, {}).setdefault(mod.axis_of(row[1]), []).append((U, values))
+
+    fig, (ax_phi, ax_rho, ax_m, ax_gap, ax_T) = plt.subplots(
+        1, 5, figsize=(4.9 * 5, 4.6), layout="constrained", facecolor=SURFACE)
+
+    for key in ref + own:
+        R = onsite[key]
+        if not R:
+            continue
+        U, phi, phi_e, gap, gap_e = map(np.array, zip(*R))
+        kw = thin(key)
+        ax_phi.errorbar(U, phi, yerr=phi_e, color=colour_of[key], marker=marker_of[key],
+                        mfc=SURFACE, capsize=3, elinewidth=1.1, label=lab(key), **kw)
+        ax_gap.errorbar(U, gap, yerr=gap_e, color=colour_of[key], marker=marker_of[key],
+                        capsize=3, elinewidth=1.1,
+                        label=lab(key, r": $|U|\sqrt{P_0(\infty)}$"), **kw)
+        if key in sweeps:
+            L, Ne = key
+            n = Ne / _sites(L)
+            grid = np.linspace(0.0, 12.0, 49)[1:]
+            mf = [ge.bcs_mean_field(n, -u, 1.0, 0.0)[0] for u in grid]
+            ax_gap.plot(grid, mf, color=REF_C, lw=1.0, label=rf"mean field, $T=0$, $n={n:.2f}$")
+            ok = np.isfinite(gap)
+            ax_T.errorbar(U[ok], gap[ok] / ge.BCS_RATIO, yerr=gap_e[ok] / ge.BCS_RATIO,
+                          color=colour_of[key], marker=marker_of[key], lw=1.7, ms=6.0,
+                          mew=1.3, capsize=3, elinewidth=1.1,
+                          label=lab(key, r": $T^* = \Delta_{\rm os}/1.764$"))
+
+    for key in ref + own:
+        for axis, pts in sorted(stiff.get(key, {}).items()):
+            pts = sorted(pts, key=lambda q: q[0])
+            U = np.array([q[0] for q in pts])
+            many = len(stiff[key]) > 1
+            tag = rf", $\theta_{'xy'[axis]}$" if many else ""
+            ls = "-" if axis == 0 else "-."
+            kw = thin(key)
+            for ax, name in ((ax_rho, "rho_s"), (ax_m, "m_star")):
+                ax.errorbar(U, [q[1][name] for q in pts],
+                            yerr=[q[1][name + "_err"] for q in pts],
+                            color=colour_of[key], marker=marker_of[key], ls=ls,
+                            mfc=None if axis == 0 else SURFACE, capsize=3,
+                            elinewidth=1.1, label=lab(key, tag), **kw)
+            if key in sweeps:
+                ax_T.errorbar(U, [BKT_FACTOR * q[1]["rho_s"] for q in pts],
+                              yerr=[BKT_FACTOR * q[1]["rho_s_err"] for q in pts],
+                              color=colour_of[key], marker=marker_of[key], ls=(0, (4, 2)) if axis == 0 else ":",
+                              mfc=SURFACE, lw=1.4, ms=6.0, mew=1.3, capsize=3, elinewidth=1.1,
+                              label=lab(key, rf": $T_{{\rm BKT}} = (\pi/8)\rho_s$" + tag))
+
+    ax_m.axhline(1.0, color=REF_C, lw=1.4, ls="--", label="the free band")
+    for ax, ylab, title in (
+            (ax_phi, r"$\Phi_{\rm os} = |\langle c_\downarrow c_\uparrow\rangle|$",
+             r"pair order parameter, on-site $s$ (the only pair channel under the spin APBC)"),
+            (ax_rho, r"$\rho_s$   $[t]$",
+             r"superfluid stiffness $\rho_s$, full derivative $J_{\rm HF} + R$"),
+            (ax_m, r"$m^*/m$", r"band mass, $m^*/m = \rho_s^{\,0}/\rho_s$"),
+            (ax_gap, r"$\Delta$   $[t]$",
+             r"pairing gap, on-site plateau $|U|\sqrt{P_0(\infty)}$ (no $n(k)$ fit here)"),
+            (ax_T, r"$T$   $[t]$", r"the two scales: $T^*$ and $T_{\rm BKT}$ (T=0 bounds)")):
+        ax.set_xlabel(r"$|U|/t$")
+        ax.set_ylabel(ylab)
+        ax.set_ylim(bottom=0.0)
+        ax.set_title(title, fontsize=9, color=INK, pad=6)
+        style(ax)
+    ax_T.set_yscale("log")
+    ax_T.set_ylim(auto=True)
+    legend(ax_phi, loc="lower right", ncol=1, fontsize=7.5)
+    legend(ax_rho, loc="upper right", ncol=1, fontsize=7.5)
+    legend(ax_m, loc="upper left", ncol=1, fontsize=7.5)
+    legend(ax_gap, loc="upper left", ncol=1, fontsize=7.5)
+    legend(ax_T, loc="lower right", ncol=1, fontsize=7.5)
+    fig.suptitle(
+        "the rectangle in one sheet   |   " + ", ".join(rf"$L={k[0]}$" for k in own)
+        + " in colour, spin APBC;  the square lattices thin and grey (PBC), drawn through "
+        "the same readers   |   T: the lower of the two is the T_c bound, both are T=0 "
+        "estimates, not a phase diagram",
+        fontsize=8.5, color=INK_MUTED)
+    return fig
+
+
+def spin_rows(run_dir, manifest, results):
+    """[dict] per system of one U sweep: |U|, n_d and the full S(pi,pi).
+
+      n_d    <n_up n_dn> per site: R = 0 of the onsite_pair file (its estimator is the
+             site average, so the stored variance is that of n_d itself)
+      S      S(Q) = (1/N) sum_ij e^{iQ.(r_i - r_j)} <S_i . S_j> at Q = (pi, pi), the full
+             spin, S = S_zz + T:
+             - the `Sq` file (channels S, S_zz, T, per-sample variances) where it exists;
+             - else the `spin` group's SS file: S_zz from its S^z S^z channel (all pairs),
+               T from its transverse channel 1/2 <S^+_i S^-_j + h.c.> (the 4 central
+               origins i against every j, averaged).  The same means, but no error bar:
+               the SS variances are per site pair.
+
+    Members excluded from training (manifest `excluded_training_tags`) are skipped: the
+    squares' U = 0 member has n_d 6-7% above the exact (n/2)^2."""
+    rows = []
+    skip = set(manifest.get("excluded_training_tags") or ())
+    for s_ in manifest["systems"]:
+        if s_.get("tag") in skip:
+            continue        # left out of the gradient (U = 0 on the squares): untrained
+        stem = s_["stem"]
+        base = Path(results) / run_dir.name
+        nmc = int(re.search(r"_Nmc(\d+)_", stem).group(1))
+        onsite = base / "onsite_pair" / f"onsite_pair_{stem}.npy"
+        if not onsite.exists():
+            continue
+        res, var = np.load(onsite)
+        Lx, Ly = res.shape[:2]
+        N = Lx * Ly
+        nd, nd_e = float(res[0, 0, 0]), float(np.sqrt(max(var[0, 0, 0], 0.0) / nmc))
+        S = S_e = Szz = T = np.nan
+        source = None
+        if Lx % 2 == 0 and Ly % 2 == 0:
+            Q = (Lx // 2, Ly // 2)
+            sq, ss = base / "Sq" / f"Sq_{stem}.npy", base / "SS" / f"SS_{stem}.npy"
+            got = np.load(sq) if sq.exists() else None
+            if got is not None and got.ndim == 4:                 # (2, Lx, Ly, 3)
+                S, Szz, T = got[0][Q]
+                S_e = float(np.sqrt(max(got[1][Q][0], 0.0) / nmc))
+                source = "Sq"
+            elif ss.exists():
+                both = np.load(ss)[0]
+                zz, tr = both[..., 0], both[..., 1]
+                x, y = np.arange(Lx), np.arange(Ly)
+                sign = np.cos(np.pi * (x[:, None] + y[None, :]))  # e^{iQ.r} at (pi, pi)
+                Szz = float(np.einsum("ab,abcd,cd->", sign, zz, sign) / N)
+                origins = [(a, b) for a in (Lx // 2 - 1, Lx // 2) for b in (Ly // 2 - 1, Ly // 2)]
+                T = float(np.mean([sign[a, b] * (sign * tr[a, b]).sum() for a, b in origins]))
+                S = Szz + T
+                source = "SS"
+        rows.append(dict(U=abs(float(s_["U"])), nd=nd, nd_e=nd_e, S=float(S), S_e=S_e,
+                         Szz=Szz, T=T, source=source, n=float(manifest["Ne"]) / N))
+    return sorted(rows, key=lambda r: r["U"])
+
+
+def spin_docc_page(args, own, refs=None):
+    """double occupancy and the staggered spin structure factor S(pi, pi) against |U|.
+
+    `own` and `refs` are {(L, Ne): (run_dir, manifest)} of U sweeps; `refs` are drawn
+    thin and grey (the squares under a rectangle, as on the other rectangle pages).
+    S(pi, pi) is the Fourier transform of the full <S_i . S_j> (`spin_rows`)."""
+    refs = refs or {}
+    rows = {k: spin_rows(*v, args.results) for k, v in {**own, **refs}.items()}
+    rows = {k: r for k, r in rows.items() if r}
+    if not any(k in rows for k in own):
+        return None
+    order = sorted(rows, key=lambda k: (k in own, _sites(k[0]), str(k[0])))
+    mine = [k for k in order if k in own]
+    colours = cat_colors(len(mine))
+    colour_of = {k: (colours[mine.index(k)] if k in own else INK_MUTED) for k in order}
+    marker_of = {k: MARKERS[i % len(MARKERS)] for i, k in enumerate(order)}
+
+    fig, (ax_d, ax_s) = plt.subplots(1, 2, figsize=(4.9 * 2, 4.6),
+                                     layout="constrained", facecolor=SURFACE)
+    no_error = set()
+    for key in order:
+        R = rows[key]
+        U = np.array([r["U"] for r in R])
+        kw = (dict(lw=1.0, alpha=0.75, ms=4.5, mew=1.0, zorder=2) if key in refs else
+              dict(lw=1.7, ms=6.0, mew=1.3, zorder=3))
+        L, Ne = key
+        lab = rf"$L={L}$, $N_e={Ne}$" + (", PBC (reference)" if key in refs else "")
+        common = dict(color=colour_of[key], marker=marker_of[key], capsize=3,
+                      elinewidth=1.1, **kw)
+        ax_d.errorbar(U, [r["nd"] for r in R], yerr=[r["nd_e"] for r in R],
+                      label=lab, **common)
+        if key in own:
+            n = R[0]["n"]
+            for value, ls, name in ((n**2 / 4, ":", r"$n^2/4$ (uncorrelated)"),
+                                    (n / 2, "--", r"$n/2$ (all paired on site)")):
+                ax_d.axhline(value, color=colour_of[key], lw=1.0, ls=ls, alpha=0.8,
+                             label=name + (f", $n={n:.2f}$" if len(own) > 1 else ""))
+        ok = np.array([np.isfinite(r["S"]) for r in R])
+        if not ok.any():
+            continue
+        hollow = any(r["source"] == "SS" for r, o in zip(R, ok) if o)
+        if hollow:
+            no_error.add(key)
+        ax_s.errorbar(U[ok], [r["S"] for r, o in zip(R, ok) if o],
+                      yerr=[r["S_e"] if np.isfinite(r["S_e"]) else 0.0
+                            for r, o in zip(R, ok) if o],
+                      mfc=SURFACE if hollow else None, label=lab, **common)
+    for ax, ylab, title in (
+            (ax_d, r"$n_d = \langle n_{i\uparrow} n_{i\downarrow}\rangle$",
+             "double occupancy"),
+            (ax_s, r"$S(\pi,\pi)$",
+             r"$S(\pi,\pi) = \frac{1}{N}\sum_{ij} e^{iQ\cdot(r_i - r_j)}"
+             r"\langle \mathbf{S}_i\cdot\mathbf{S}_j\rangle$")):
+        ax.set_xlabel(r"$|U|/t$")
+        ax.set_ylabel(ylab)
+        ax.set_ylim(bottom=0.0)
+        ax.set_title(title, fontsize=9, color=INK, pad=6)
+        style(ax)
+    legend(ax_d, loc="lower right", ncol=1, fontsize=7.5)
+    legend(ax_s, loc="upper right", ncol=1, fontsize=7.5)
+    missing = [k for k in mine if not any(np.isfinite(r["S"]) for r in rows[k])]
+    if missing:
+        ax_s.text(0.04, 0.04, ", ".join(rf"$L={k[0]}$" for k in missing)
+                  + ": no S.S measurement yet\n(run_fnqs.py --measure_only szq)",
+                  transform=ax_s.transAxes, ha="left", va="bottom", fontsize=9,
+                  color=INK_MUTED)
+    fig.suptitle(
+        "double occupancy and the staggered spin structure factor (full spin)"
+        + ("   |   open markers: S(pi,pi) from the SS file, no error bar"
+           if no_error else ""),
+        fontsize=8.5, color=INK_MUTED)
+    return fig
+
+
+def sweep_lattices(args, twisted):
+    """{(L, Ne)} whose U sweeps the rectangle summary's curves and variance pages draw.
+
+    Every lattice with twisted runs, plus every sweep at least as large as the smallest
+    of those: a production lattice whose sweep is trained but not yet twisted (12x15,
+    2026-12-22) belongs on the convergence pages, while a small test sweep (4x5) does
+    not.  Without twisted runs this is just `twisted` (empty)."""
+    if not twisted:
+        return set(twisted)
+    floor = min(_sites(L) for L, _ in twisted)
+    keep = set(twisted)
+    for path in sorted(args.states.glob("fNQS_*/foundation.json")):
+        try:
+            manifest = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if manifest.get("mode") not in MODES or not _geometry_ok(manifest, args.geometry):
+            continue
+        key = (_flux_size(manifest), int(manifest["Ne"]))
+        if _sites(key[0]) >= floor:
+            keep.add(key)
+    return keep
+
+
+def flux_curves_page(args, key, sweep_dir, sweep_manifest):
+    """the flux runs' training at theta = 0 on lattice `key` = (L, Ne): one column per U.
+
+    The page that follows a sweep's own curves page.  Per U it draws the run the
+    stiffness pages use (`stiffness.supersede_lr`: the smallest lr whose energy is
+    measured at every twist), and only if that run is measured -- one curve per measured
+    U, its theta = 0 member, since the twists of a run train together and differ by
+    ~1e-4 per site.  Top row E/N, bottom row Var(E_loc)/N, as on the sweep's page:
+
+      blue    the training curve; dotted, its mean over the last `window` steps
+              (Var(E_loc) MAD-clipped, as plot_curves does)
+      orange  theta = 0 measured once on the measurement chains (band: MC error)
+      grey    the U sweep's measured value at that U, the state the run was warm-started
+              from: a flux run that drifted away from it shows here first
+    """
+    import plot_curves as pc
+    import stiffness
+    runs = []
+    for path in sorted(args.states.glob("fNQS*flux*/foundation.json")):
+        try:
+            m = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if m.get("mode") != "flux" or not _geometry_ok(m, args.geometry) \
+                or not isinstance(m.get("system"), dict) or "Uflux" in path.parent.name:
+            continue
+        if (_flux_size(m), int(m["Ne"])) == key:
+            runs.append(path.parent)
+    if not runs:
+        return None
+    runs = stiffness.supersede_lr(runs, args.results)
+
+    def meas_of(stem):
+        return pc.measured_energy(args.results, stem, pc.sites_of(stem) or 0)
+
+    sweep_at = {float(s_["U"]): s_ for s_ in sweep_manifest["systems"]}
+    cols = []
+    for run in runs:
+        m = json.loads((run / "foundation.json").read_text())
+        if not all(meas_of(s_["stem"]) is not None for s_ in m["systems"]):
+            continue                    # not measured (yet): not one of "the measured U"
+        zero = [s_ for s_ in m["systems"]
+                if abs(float(s_.get("theta_x", 0.0))) < 1e-12
+                and abs(float(s_.get("theta_y", 0.0))) < 1e-12]
+        if not zero or not (run / zero[0]["energy_file"]).exists():
+            continue
+        U = float(m["system"]["U"])
+        hist = np.load(run / zero[0]["energy_file"])
+        ref = sweep_at.get(U)
+        lr = re.search(r"_lr([0-9.eE+-]+)$", run.name)
+        cols.append(dict(U=U, hist=hist, meas=meas_of(zero[0]["stem"]),
+                         sweep=None if ref is None else meas_of(ref["stem"]),
+                         lr=lr.group(1) if lr else "?", n_twist=len(m["systems"]),
+                         n_mc=m.get("N_mc_measure")))
+    if not cols:
+        return None
+    cols.sort(key=lambda c: abs(c["U"]))
+
+    window, clip = 200, 3.0             # plot_curves' defaults (--window, --clip)
+    n = len(cols)
+    fig, axes = plt.subplots(2, n, figsize=(3.5 * n, 4.4), layout="constrained",
+                             facecolor=SURFACE, sharex="col", squeeze=False)
+    for j, c in enumerate(cols):
+        step = c["hist"][:, 0]
+        for i, (column, log, fmt) in enumerate(((1, False, "{:.5f}"), (2, True, "{:.2e}"))):
+            ax = axes[i, j]
+            value = c["hist"][:, column]
+            ax.plot(step, value, color=pc.CURVE_C, lw=1.2, alpha=0.95)
+            mean, _ = pc.converged(value, window, clip if log else 0.0)
+            ax.axhline(mean, color=pc.CURVE_C, lw=1.0, ls=(0, (1, 2)))
+            note = [("flux  " + fmt.format(mean), pc.CURVE_C)]
+            lines = [mean]
+            if c["meas"] is not None:
+                level, err = (c["meas"][0], c["meas"][1]) if column == 1 else (c["meas"][2], None)
+                ax.axhline(level, color=pc.MEAS_C, lw=1.4)
+                if err:
+                    ax.axhspan(level - err, level + err, color=pc.MEAS_C, alpha=0.25, lw=0)
+                note.append(("meas  " + fmt.format(level), pc.MEAS_C))
+                lines.append(level)
+            if c["sweep"] is not None:
+                level, err = (c["sweep"][0], c["sweep"][1]) if column == 1 else (c["sweep"][2], None)
+                ax.axhline(level, color=REF_C, lw=1.4, ls=(0, (5, 2)))
+                if err:
+                    ax.axhspan(level - err, level + err, color=REF_C, alpha=0.25, lw=0)
+                note.append(("sweep " + fmt.format(level), REF_C))
+                lines.append(level)
+                if column == 1 and c["meas"] is not None:
+                    gap = c["meas"][0] - c["sweep"][0]
+                    sig = np.hypot(c["meas"][1], c["sweep"][1])
+                    note.append((rf"$\Delta$ = {gap:+.1e}  ({gap / sig:+.1f}$\sigma$)"
+                                 if sig > 0 else rf"$\Delta$ = {gap:+.1e}", INK))
+            tail = value[len(value) // 10:]
+            tail = tail[np.isfinite(tail)]
+            lo = min(float(tail.min()), *lines)
+            hi = max(float(tail.max()), *lines)
+            if log:
+                ax.set_yscale("log")
+                ax.set_ylim(max(lo, 1e-12) / 1.6, hi * 1.6)
+            else:
+                pad = 0.08 * max(hi - lo, 1e-6)
+                ax.set_ylim(lo - pad, hi + pad)
+            style(ax)
+            pc.note_box(ax, note)
+        axes[0, j].set_title(rf"$U={c['U']:g}$   (lr {c['lr']}, {len(step)} steps)",
+                             fontsize=8.5, color=INK, pad=4)
+        axes[0, j].tick_params(labelbottom=False)
+        axes[1, j].set_xlabel("optimization step")
+    axes[0, 0].set_ylabel(r"$E/N$  $[t]$")
+    axes[1, 0].set_ylabel(r"$\mathrm{Var}(E_{loc})/N$  $[t^2]$")
+    L, Ne = key
+    fig.suptitle(
+        rf"flux training at $\theta = 0$,  $L={L}$, $N_e={Ne}$   |   one column per measured "
+        rf"$U$: the run the stiffness pages use ({cols[0]['n_twist']} twists trained "
+        rf"together, the $\theta=0$ one drawn)   |   top row $E/N$, bottom row "
+        r"$\mathrm{Var}(E_{loc})/N$" "\n"
+        rf"blue: training curve, dotted: its mean over the last {window} steps "
+        rf"(Var MAD-clipped at {clip:g}$\sigma$);  orange: $\theta=0$ measured once on "
+        rf"{cols[0]['n_mc']} chains, band = MC error;  grey dashed: the U sweep's measured "
+        r"value at that $U$ (the warm start);  $\Delta$ = measured flux $-$ sweep",
+        fontsize=8.5, color=INK_MUTED, linespacing=1.6,
+        y=1.0 + 0.55 / fig.get_figheight())
+    return fig
+
+
+def twist_summary(args):
+    """the summary of a geometry whose sweeps carry no pair observables (the spin-APBC
+    rectangles: run_fnqs.py skips the pair groups there), so there is no Phi, gap or
+    map page to draw.  What is left is what the twists measured: the sweeps'
+    optimization curves (--curves), the stiffness page, and rho_s with m*/m per lattice
+    (stiffness.py's own page: per run and twist axis, against the swept coupling)."""
+    pages, modes = [], []
+    if args.curves:
+        import plot_curves
+        import summary_pdf
+        dirs = {"--states": args.states, "--results": args.results}
+        # the sweeps the twisted runs were started from (their lattice), and larger
+        # sweeps not twisted yet (12x15); a small test sweep (4x5) is not part of this
+        # summary (`sweep_lattices`)
+        twisted = sweep_lattices(args, set(flux_groups(args.states, args.geometry)))
+        # smallest lattice first (8x10 before 12x15), not by path name
+        manifests = [(path, json.loads(path.read_text()))
+                     for path in sorted(args.states.glob("fNQS_*/foundation.json"))]
+        manifests.sort(key=lambda pm: _sites(_flux_size(pm[1])))
+        for path, manifest in manifests:
+            if manifest.get("mode") not in MODES or not _geometry_ok(manifest, args.geometry):
+                continue
+            if (_flux_size(manifest), int(manifest["Ne"])) not in twisted:
+                continue
+            modes.append(manifest["mode"])
+            print(f"curves: {path.parent.name}")
+            figs = summary_pdf.figures_of(
+                plot_curves, path.parent.name,
+                ["--all_systems", "--no-varmap", "--ncols", str(args.curves_ncols)]
+                + (["--systems", *args.curves_systems] if args.curves_systems else []),
+                dirs)
+            pages += [(f"curves [{path.parent.name}]", f, f"_curves{len(pages) + i}")
+                      for i, f in enumerate(figs)]
+            flux = (flux_curves_page(args, (_flux_size(manifest), int(manifest["Ne"])),
+                                     path.parent, manifest)
+                    if manifest["mode"] == "U" else None)
+            if flux is not None:
+                pages.append((f"flux curves [{path.parent.name}]", flux,
+                              f"_fluxcurves{len(pages)}"))
+        page = rect_variance_page(args, twisted)
+        if page is not None:
+            pages.append(("variance", page, "_variance"))
+    if args.stiffness:
+        page = stiffness_page(args)
+        if page is not None:
+            pages.append((f"stiffness [{args.stiffness_figure}]", page, "_stiffness"))
+    groups = flux_groups(args.states, args.geometry)
+    if args.highlights and len(groups) > 1:
+        # rho_s and m*/m per lattice: the highlights page proper needs Phi and the gap.
+        # With ONE lattice the stiffness page's bottom row already is this page
+        for key, pattern in sorted(groups.items(), key=_lattice_order):
+            got = stiffness_data(args, f"stiffness rho page, $L={key[0]}$", run=pattern)
+            if got is None:
+                continue
+            mod, found = got
+            page = mod.stiffness_figure(found)
+            if page is not None:
+                pages.append((f"rho_s, m*/m [L={key[0]}]", page, f"_rho_L{key[0]}"))
+    if args.highlights:
+        # last, as on the square summary: the numbers together, after the pages behind them
+        page = rect_highlights_page(args, groups)
+        if page is not None:
+            pages.append(("highlights", page, "_highlights"))
+    if args.spin_docc:
+        # the rectangles' U sweeps in colour, the squares thin and grey, as on the
+        # highlights page
+        own, refs = {}, {}
+        for path in sorted(args.states.glob("fNQS_*/foundation.json")):
+            manifest = json.loads(path.read_text())
+            key = (_flux_size(manifest), int(manifest["Ne"]))
+            if manifest.get("mode") == "U" and not isinstance(key[0], int) \
+                    and key in groups and _geometry_ok(manifest, args.geometry):
+                own[key] = (path.parent, manifest)
+        sq = pick_runs(argparse.Namespace(**{**vars(args), "geometry": "square"}))
+        refs = {k: v["U"][:2] for k, v in sq.items() if "U" in v}
+        page = spin_docc_page(args, own, refs)
+        if page is not None:
+            pages.append(("n_d, S(pi,pi)", page, "_spin_docc"))
+    if not pages:
+        raise SystemExit(f"no {args.geometry} run has anything to draw yet")
+
+    args.outdir.mkdir(parents=True, exist_ok=True)
+    tag = "_".join(sorted(set(modes))) or "U"
+    out = args.out or args.outdir / f"summary_{tag}{_geometry_suffix(args)}.pdf"
+    with PdfPages(out) as pdf:
+        for _, page, _ in pages:
+            pdf.savefig(page, dpi=args.dpi, facecolor=SURFACE, bbox_inches="tight")
+    print(f"-> {out}  ({len(pages)} page(s): {', '.join(n for n, _, _ in pages)})")
+    if args.png:
+        for _, page, suffix in pages:
+            png = out.with_name(out.stem + suffix + ".png")
+            page.savefig(png, dpi=args.dpi, facecolor=SURFACE, bbox_inches="tight")
+            print(f"-> {png}")
+    if not args.keep_open:
+        for _, page, _ in pages:
+            plt.close(page)
+    return out
+
+
 def main(args):
     global ROWS
     if args.free_exact:
@@ -1716,6 +2558,8 @@ def main(args):
         # channels, the maps and anything else a page asks a Run for
         plot_nqs.EXACT_FREE = True
     found = pick_runs(args)
+    if not found and args.geometry != "all" and flux_groups(args.states, args.geometry):
+        return twist_summary(args)
     if not found:
         raise SystemExit(f"no {'/'.join(MODES)} foundation run under {args.states} "
                          "has a pair file yet")
@@ -1891,8 +2735,8 @@ def main(args):
         for key in dopings:
             for mode in modes:
                 if mode in found[key]:
-                    seen_runs.append(found[key][mode][0])
-        for run_dir in seen_runs:
+                    seen_runs.append((key, mode, found[key][mode][0]))
+        for key, mode, run_dir in seen_runs:
             print(f"curves: {run_dir.name}")
             # --no-varmap: the converged variance of every run goes on one axes
             # below, which is the comparison this figure is for
@@ -1905,6 +2749,13 @@ def main(args):
             # Phi page's own file name
             pages += [(f"curves [{run_dir.name}]", f, f"_curves{len(pages) + i}")
                       for i, f in enumerate(figs)]
+            # the flux runs warm-started from this sweep, right after its own page
+            flux = (flux_curves_page(args, key, run_dir,
+                                     json.loads((run_dir / "foundation.json").read_text()))
+                    if mode == "U" else None)
+            if flux is not None:
+                pages.append((f"flux curves [{run_dir.name}]", flux,
+                              f"_fluxcurves{len(pages)}"))
 
         variance = variance_page(found, dopings, modes, args, colour_of, marker_of)
         if variance is None:
@@ -1957,11 +2808,19 @@ def main(args):
         if page is not None:
             pages.append(("two scales", page, "_two_scales"))
 
+    # n_d and S(pi, pi) of the full S.S: what the pairing does to the local moment and to the
+    # spin response, per lattice of the U sweep
+    if args.spin_docc and "U" in modes:
+        own = {k: found[k]["U"][:2] for k in dopings if "U" in found[k]}
+        page = spin_docc_page(args, own)
+        if page is not None:
+            pages.append(("n_d, S(pi,pi)", page, "_spin_docc"))
+
     args.outdir.mkdir(parents=True, exist_ok=True)
     # the V and V^d columns are one figure and keep the historic name; any other sweep
     # is a different figure and must not be written over it
     tag = "V" if {"V", "Vd"} & set(modes) else "_".join(modes)
-    out = args.out or args.outdir / f"summary_{tag}.pdf"
+    out = args.out or args.outdir / f"summary_{tag}{_geometry_suffix(args)}.pdf"
     with PdfPages(out) as pdf:
         for _, page, _ in pages:
             pdf.savefig(page, dpi=args.dpi, facecolor=SURFACE, bbox_inches="tight")

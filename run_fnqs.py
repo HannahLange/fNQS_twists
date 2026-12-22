@@ -179,13 +179,15 @@ from foundation_sbp import foundation_spin_token_sbp, twisted_foundation_sbp
 #: (the collision ``compare_runs.py`` was written to catch).
 HEAD_TAG = "sbp"
 from observables_twist import (calculate_current, calculate_current_full,
+                               calculate_curvature, calculate_reweight,
                                calculate_twist_energy)
 from per_system import PerSystemEnergy, measurement_state
 from observables import (DIAGONAL_REPEATS, calculate_bondkinetic, calculate_densitycorrs,
                          calculate_energy,
                          calculate_holespinspincorrs, calculate_holeholespinspincorrs,
                          calculate_mixed, calculate_onsite_paircorrs, calculate_paircond,
-                         calculate_paircorrs, calculate_spincorrs, calculate_translation)
+                         calculate_paircorrs, calculate_spincorrs, calculate_spin_structure,
+                         calculate_translation)
 
 #: measurement group -> the function that writes it.  A run measures all of them;
 #: --measure_only names a subset, so that an observable added after a run finished can
@@ -220,6 +222,11 @@ OBSERVABLES = {
     # <T_d>: a check that the ansatz really is the exact K = 0 eigenstate it is built
     # to be. Cheap, and the thing a momentum projection would have needed to fail.
     "translation":   calculate_translation,
+    # S(q) = <S_q . S_-q>/N of the full spin, per sample (S^z S^z over all pairs, the
+    # spin flips from 4 origins).  Measured under --spin_apbc too, with the spin flips
+    # dressed by their gauge phase.  Opt-in (OPT_IN): last in the order, and off by
+    # default, so no existing run's RNG stream moves
+    "szq":           calculate_spin_structure,
 }
 
 #: ``--mode flux``'s observable set: ``OBSERVABLES`` with the twist put back into
@@ -243,6 +250,15 @@ TWIST_OBSERVABLES = {
     # stiffness.py fits, and a default that changed under them would make two
     # vintages of run that cannot be read together
     "current_full":  calculate_current_full,
+    # d2E/dtheta2 at the theta = 0 twist only (since 2026-12-22; the others skip it): the
+    # derivative of current_full's estimator, on the same
+    # kind of batch (observables_twist.calculate_curvature).  Opt-in, like current_full
+    "curvature":     calculate_curvature,
+    # E(theta_k) - E(0) for every twist of the run, on the theta = 0 member's own samples
+    # reweighted by |psi_k / psi_0|^2: the energy differences without the independent
+    # noise of separate batches (observables_twist.calculate_reweight).  Does its work at
+    # the theta = 0 member only; the others skip it
+    "reweight":      calculate_reweight,
     "density":       calculate_densitycorrs,
     "holespin":      calculate_holespinspincorrs,
     "holeholespin":  calculate_holeholespinspincorrs,
@@ -253,6 +269,7 @@ TWIST_OBSERVABLES = {
     # <T_d> = 1 is the check that the gauge has not leaked into the ansatz: in the
     # Peierls gauge the state must stay an exact K = 0 eigenstate at every twist
     "translation":   calculate_translation,
+    "szq":           calculate_spin_structure,
 }
 
 #: what a ``--mode flux`` run measures unless it is told otherwise: the energy and the
@@ -269,11 +286,11 @@ TWIST_DEFAULT_GROUPS = ("energy", "current", "translation")
 
 #: groups of ``TWIST_OBSERVABLES`` that need the ``Twist`` itself, to build their
 #: twisted operator
-NEEDS_TWIST = {"energy", "current", "current_full"}
+NEEDS_TWIST = {"energy", "current", "current_full", "curvature", "reweight"}
 
 #: groups that must be told how the twist was handed to the network, because they
 #: differentiate *through* that encoding (see observables_twist.dcouplings_dtheta)
-NEEDS_CONDITIONING = {"current_full"}
+NEEDS_CONDITIONING = {"current_full", "curvature", "reweight"}
 
 #: groups that need the System itself, to undo the t_n reparametrisation of
 #: ``hamiltonian.effective_parameters`` when they report an effective hopping
@@ -282,6 +299,12 @@ NEEDS_SYSTEM = {"energy", "bonds", "paircond"}
 #: groups a plain run does *not* measure, because they cost more than the rest put
 #: together; ask for them with --measure_only on a finished run
 EXPENSIVE = {"mixed"}
+
+#: groups a sweep measures only when asked (--measure_only / --measure_groups), not
+#: because they are expensive but because they were added after the production runs.
+#: Empty since 2026-12-22: `szq` (the full-spin S(q)) is in the default set of every new
+#: sweep.  It is measured last, so the groups before it keep their RNG stream
+OPT_IN = set()
 
 #: groups whose estimators are diagonal in the configuration basis, so that samples are
 #: their only cost and --diagonal_repeats batches of them can be pooled.  The spin
@@ -294,11 +317,16 @@ DIAGONAL = {"density"}
 #: and the displacement-indexed pairing kernel can build them (with an imaginary part).
 SPIN_APBC = (1.0, 1.0)
 
-#: groups that move one spin species alone (S^+S^-, one-body and extended-pair terms,
-#: bond amplitudes).  Under the spin APBC their estimators pick up e^{+-i phi.R}, so they
-#: are not measured; density, on-site pairs, translation, the energy and the currents
-#: move nothing or an up-down pair together and are unaffected.
-SPIN_APBC_GAUGE_DEPENDENT = {"holespin", "holeholespin", "spin", "pair", "bonds", "paircond",
+#: groups that move one spin species alone (S^+S^-, bond amplitudes, ...).  Under the
+#: spin APBC their estimators pick up e^{+-i phi.R}, so they are not measured; density,
+#: on-site pairs, translation, the energy and the currents move nothing or an up-down
+#: pair together and are unaffected.
+#:
+#: `pair` (extended s, d, p and its one-body slots) is NOT in this set since 2026-12-21:
+#: it is measured with the Peierls phases dressed in (`observables.pair_dressing`,
+#: ``bond_phase`` below), which makes it the gauge-covariant correlation.  Checked
+#: against ED in two gauges of the same physics by check_spin_apbc_pair.py.
+SPIN_APBC_GAUGE_DEPENDENT = {"holespin", "holeholespin", "spin", "bonds", "paircond",
                              "mixed"}
 
 
@@ -459,6 +487,13 @@ def build_args():
                         "over [-flux_max, +flux_max] (default: 3, so 7 twists).  Symmetric on "
                         "purpose -- E(theta) is even under time reversal, so the fitted linear "
                         "term is a free check that the sampling and the phase head are unbiased")
+    g.add_argument("--flux_U", type=float, nargs="+", default=None, metavar="U",
+                   help="a JOINT U x twist batch: every twist of the window at each of these "
+                        "U (the other couplings from --t/--tprime/--tn/--V/--Vd), on one "
+                        "network conditioned on the System's couplings followed by the "
+                        "twist's (twist.Twist.with_system).  Written to fNQS_Uflux_... .  "
+                        "With --from_phase_diagram the whole sweep is the warm start and "
+                        "--at is not given: warmstart.transfer_joint carries every U at once")
     g.add_argument("--flux_max", type=float, default=0.1, metavar="THETA",
                    help="the largest twist, in units of pi (default: 0.1, an 18 degree twist "
                         "across the whole lattice).  Small because the stiffness is the "
@@ -493,6 +528,17 @@ def build_args():
     g.add_argument("--from_step", type=int, default=None,
                    help="which checkpoint step of --from_phase_diagram to take "
                         "(default: the last)")
+    g.add_argument("--transfer_from", type=str, default=None, metavar="RUN_DIR",
+                   help="start a coupling SWEEP from a trained sweep on ANOTHER lattice "
+                        "size (transfer learning, e.g. 12x15 from 8x10): every leaf is "
+                        "copied, the displacement-indexed ones (attention alpha, pairing W) "
+                        "re-indexed by displacement with the kernels kept exact up to the "
+                        "source's reach and zero beyond, the FiLM input re-standardised to "
+                        "this run's couplings (warmstart.transfer_lattice).  A new run: "
+                        "step 0, fresh optimizer.  Same architecture and --spin_apbc as the "
+                        "source; Ne and the lattice may differ")
+    g.add_argument("--transfer_step", type=int, default=None,
+                   help="which checkpoint step of --transfer_from (default: the last)")
 
     g = p.add_argument_group("the batch of systems, continued")
     g.add_argument("--terms", nargs="+", default=None, metavar="GROUP",
@@ -542,8 +588,12 @@ def build_args():
     g.add_argument("--add_pairing_bias", type=int, default=0, help="add the d-wave pairing bias if 1")
 
     g = p.add_argument_group("optimization and measurement")
-    g.add_argument("--N_steps", type=int, default=3000, help="number of optimization steps")
-    g.add_argument("--eta", type=float, default=0.005, help="learning rate")
+    g.add_argument("--N_steps", type=int, default=None,
+                   help="number of optimization steps (default: 1000 for --mode flux, "
+                        "3000 otherwise; the flux default since 2026-12-22)")
+    g.add_argument("--eta", type=float, default=None,
+                   help="learning rate (default: 0.002 for --mode flux, 0.005 otherwise; "
+                        "the flux default since 2026-12-22)")
     g.add_argument("--nsweeps", type=int, default=1,
                    help="MC sweeps per optimization step (one sweep = Ns proposals)")
     g.add_argument("--n_burn", type=int, default=15,
@@ -554,6 +604,12 @@ def build_args():
                         "at |U| = 6 with <n_up n_dn> 0.295 against 0.310, and 20 sweeps "
                         "closed it")
     g.add_argument("--seed", type=int, default=0, help="PRNG seed")
+    g.add_argument("--measure_seed", type=int, default=None, metavar="K",
+                   help="fold K into the PRNG key AFTER --load_checkpoint restores it, so a "
+                        "--measure_only pass draws a fresh batch instead of replaying the "
+                        "checkpoint's key (which --seed cannot change: the checkpoint "
+                        "overrides it).  For re-measuring a twist with independent samples. "
+                        "Default: off, and then nothing changes")
     g.add_argument("--load_checkpoint", type=str, default=None,
                    help="checkpoint directory to resume from")
     g.add_argument("--skip_observables", action="store_true",
@@ -579,8 +635,8 @@ def build_args():
                    help="measure the bond pair correlations only along the x axis, the y "
                         "axis and the diagonal (22 displacements of 64 at L=8), leaving the "
                         "rest NaN; the one-body g(R) -- what n(k) and the BCS gap fit need -- "
-                        "is measured at every displacement either way. Default: cheap for "
-                        "N = Lx Ly > 64, the full map up to 8x8 (since 2026-12-15). The displacement "
+                        "is measured at every displacement either way. Default: cheap at every "
+                        "size since 2026-12-22 (before: cheap only for N = Lx Ly > 64). The displacement "
                         "loop is what 'pair' costs and it grows as N^2: about 5 min of a "
                         "~6.5 min system at L=8, ~1 h per system at L=12 on 4 H100s. Phi "
                         "survives cheap, over fewer shells; --no-pair_cheap forces the full "
@@ -724,11 +780,24 @@ def main():
     elif args.mode != "flux":
         raise SystemExit("--flux_axes says where --mode flux puts its twists; a coupling "
                          "sweep has none")
-    # --pair_cheap unset: cheap above 8 x 8 (N = 64), where the full map's N^2 cost runs
-    # to an hour per system; resolved here so the manifest records what was measured
+    # --pair_cheap unset: cheap at every size since 2026-12-22 (before: above 8 x 8 only,
+    # where the full map's N^2 cost runs to an hour per system); resolved here so the
+    # manifest records what was measured.  --no-pair_cheap for the full map
     if args.pair_cheap is None:
-        args.pair_cheap = Lx * Ly > 64
-    if args.from_phase_diagram and not args.at:
+        args.pair_cheap = True
+    # --eta / --N_steps unset: the flux runs' own defaults (2026-12-22), the sweeps' as before
+    if args.eta is None:
+        args.eta = 0.002 if flux else 0.005
+    if args.N_steps is None:
+        args.N_steps = 1000 if flux else 3000
+    joint = bool(args.flux_U)
+    if joint and args.mode != "flux":
+        raise SystemExit("--flux_U is a twist batch: it goes with --mode flux")
+    if joint and args.spin_apbc:
+        raise SystemExit("--flux_U with --spin_apbc is not implemented")
+    if joint and args.at:
+        raise SystemExit("--flux_U warm-starts every U of the sweep at once: drop --at")
+    if args.from_phase_diagram and not args.at and not joint:
         raise SystemExit("--from_phase_diagram needs --at: a sweep holds many trained points "
                          "and the twisted run sits at exactly one of them, e.g. "
                          "--at 'tprime=0.0,tn=0.5'")
@@ -742,6 +811,16 @@ def main():
         raise SystemExit("--from_phase_diagram is for --mode flux: a coupling sweep trains its "
                          "own conditioning, and starting it from one point of another sweep "
                          "would fold that point's conditioning into every system of this one")
+    if args.transfer_from:
+        if flux:
+            raise SystemExit("--transfer_from starts a coupling sweep; a flux run warm-starts "
+                             "from its own lattice's sweep with --from_phase_diagram")
+        if args.from_phase_diagram or args.load_checkpoint:
+            raise SystemExit("--transfer_from starts a NEW sweep; it does not combine with "
+                             "--from_phase_diagram or --load_checkpoint (to continue a "
+                             "transferred run, --load_checkpoint alone)")
+    elif args.transfer_step is not None:
+        raise SystemExit("--transfer_step only means something with --transfer_from")
     if flux:
         if args.values_b is not None:
             raise SystemExit("--mode flux takes one window, --values_a, and puts it along "
@@ -786,9 +865,23 @@ def main():
         # command line carries the bare values (hamiltonian.effective_parameters).
         system = System.create(U=args.U, t=args.t, tprime=args.tprime, tn=args.tn,
                                V=args.V, Vd=args.Vd)
-        systems = build_twists(system, "flux", values_a=args.values_a,
-                               n_twist=args.n_twist, flux_max=args.flux_max,
-                               flux_axes=args.flux_axes)
+        if joint:
+            # the U x twist product, U-major: one block of twists per U, each member
+            # conditioned on its own System's couplings as well as on its twist
+            if len(set(args.flux_U)) != len(args.flux_U):
+                raise SystemExit(f"--flux_U names a U twice: {args.flux_U}")
+            u_systems = [System.create(U=u, t=args.t, tprime=args.tprime, tn=args.tn,
+                                       V=args.V, Vd=args.Vd) for u in args.flux_U]
+            systems = [dataclasses.replace(tw, with_system=True)
+                       for s_u in u_systems
+                       for tw in build_twists(s_u, "flux", values_a=args.values_a,
+                                              n_twist=args.n_twist, flux_max=args.flux_max,
+                                              flux_axes=args.flux_axes)]
+        else:
+            u_systems = [system]
+            systems = build_twists(system, "flux", values_a=args.values_a,
+                                   n_twist=args.n_twist, flux_max=args.flux_max,
+                                   flux_axes=args.flux_axes)
         if args.spin_apbc:
             # the charge window sits on top of the spin APBC: theta_s is the same for
             # every twist, so the standardiser maps its conditioning slots to 0
@@ -798,8 +891,9 @@ def main():
         # the stem is the fNQS/NQS one with the twist inserted after the Hamiltonian,
         # so everything before _Nmc still names the physics; the per-twist training
         # curve is named by the twist alone, the Hamiltonian being the directory's
-        tags = [f"{system.tag}_{tw.tag}" for tw in systems]
-        energy_tags = [tw.tag for tw in systems]
+        tags = [f"{tw.system.tag}_{tw.tag}" for tw in systems]
+        # one directory holds every U of a joint batch, so its curves name the U too
+        energy_tags = tags if joint else [tw.tag for tw in systems]
     else:
         varied, defaults = MODES[args.mode]
         given = [args.values_a, args.values_b][:len(varied)]
@@ -826,6 +920,24 @@ def main():
                 raise SystemExit(f"--spin_apbc: Ne = {Ne} on {Lx} x {Ly} is an open shell at "
                                  f"t = {t_:g}, t' = {tp_:g} (free gap {gap:.1e})")
 
+    tr_manifest = None
+    if args.transfer_from:
+        tr_manifest = warmstart.load_manifest(args.transfer_from)
+        tr_dims, tr_Ne = warmstart.lattice_of(tr_manifest)
+        if tr_manifest.get("mode") == "flux" or tr_dims is None or tr_Ne is None:
+            raise SystemExit(f"--transfer_from {args.transfer_from}: not a coupling sweep with "
+                             "a known lattice (its manifest has mode "
+                             f"{tr_manifest.get('mode')!r}, lattice {tr_dims}, Ne {tr_Ne})")
+        if bool(tr_manifest.get("spin_apbc", False)) != args.spin_apbc:
+            raise SystemExit("--spin_apbc must match the --transfer_from run: it "
+                             + ("has" if tr_manifest.get("spin_apbc") else "does not have")
+                             + " the spin APBC, this run "
+                             + ("does" if args.spin_apbc else "does not"))
+        print(f"\ntransfer: {args.transfer_from}\n  {tr_dims[0]} x {tr_dims[1]}, Ne = {tr_Ne} "
+              f"(n = {tr_Ne / (tr_dims[0] * tr_dims[1]):.3f})  ->  {dims[0]} x {dims[1]}, "
+              f"Ne = {Ne} (n = {Ne / (dims[0] * dims[1]):.3f});  source U = "
+              + ", ".join(f"{s_['U']:g}" for s_ in tr_manifest["systems"]), flush=True)
+
     # The warm start is validated HERE, before a single array is allocated: loading
     # the manifest costs milliseconds and building the model costs minutes, and a
     # mismatched command line should cost the first, not the second (nor ten hours
@@ -833,17 +945,31 @@ def main():
     src_manifest = src_system = None
     if args.from_phase_diagram:
         src_manifest = warmstart.load_manifest(args.from_phase_diagram)
-        src_system = warmstart.pick_system(src_manifest, warmstart.parse_at(args.at))
-        warmstart.check_matches(src_manifest, src_system, system, dims, Ne)
+        if joint:
+            # every U of the batch must be a trained point of the sweep, matched exactly
+            for s_u in u_systems:
+                src_u = warmstart.pick_system(src_manifest, {"U": s_u.U, "t": s_u.t,
+                                                             "tprime": s_u.tprime,
+                                                             "tn": s_u.tn})
+                warmstart.check_matches(src_manifest, src_u, s_u, dims, Ne)
+            src_system = {"U": float("nan"), **{k: getattr(system, k)
+                                                for k in ("t", "tprime", "tn", "V", "Vd")}}
+        else:
+            src_system = warmstart.pick_system(src_manifest, warmstart.parse_at(args.at))
+            warmstart.check_matches(src_manifest, src_system, system, dims, Ne)
         if bool(src_manifest.get("spin_apbc", False)) != args.spin_apbc:
             raise SystemExit("--spin_apbc must match the trained state: the source run "
                              + ("has" if src_manifest.get("spin_apbc") else "does not have")
                              + " the spin APBC, this run "
                              + ("does" if args.spin_apbc else "does not"))
         print(f"\nwarm start: {args.from_phase_diagram}")
-        print("  at " + ", ".join(f"{k}={src_system[k]:g}" for k in
-                                  ("U", "t", "tprime", "tn", "V", "Vd") if k in src_system)
-              + "  -- matches this run", flush=True)
+        if joint:
+            print(f"  at every U of --flux_U ({', '.join(f'{u:g}' for u in args.flux_U)}) "
+                  "-- each matches a trained point", flush=True)
+        else:
+            print("  at " + ", ".join(f"{k}={src_system[k]:g}" for k in
+                                      ("U", "t", "tprime", "tn", "V", "Vd") if k in src_system)
+                  + "  -- matches this run", flush=True)
 
     n_systems = len(systems)
     if args.N_mc is not None:
@@ -898,7 +1024,11 @@ def main():
                 f"int(0.25 * {local}) = {int(0.25 * local)}, which does not divide {local}. "
                 f"Use {4 * n_devices * (local // 4)} or {4 * n_devices * (local // 4 + 1)} "
                 f"chains instead.")
-    obs_suffix = (f"{sapbc}_Nmc{M_measure}_{HEAD_TAG}{ext}"
+    # a joint U x twist run names itself in every stem: readers find a file by its stem
+    # across all of results/ (plot_nqs.obs_path), and without the marker a joint stem
+    # is the per-U flux run's stem whenever the two measured on the same N_mc
+    joint_tag = "_Uflux" if joint else ""
+    obs_suffix = (f"{sapbc}{joint_tag}_Nmc{M_measure}_{HEAD_TAG}{ext}"
                   f"{args.nhead}_{args.f}_{args.num_layers}{phase}{cpx}_lr{args.eta}")
     stems = [f"{lname}_Ne{Ne}_{tag}{obs_suffix}" for tag in tags]
 
@@ -916,6 +1046,8 @@ def main():
     axes_tag = "" if (not flux or args.flux_axes == "x") else f"_tw{args.flux_axes}"
     model_dir = os.path.join(
         "states",
+        f"fNQS_Uflux_{lname}_Ne{Ne}_t{system.t}_tp{system.tprime}_tn{system.tn}"
+        f"{axes_tag}{suffix}" if joint else
         f"fNQS_flux_{lname}_Ne{Ne}_{system.tag}{axes_tag}{suffix}" if flux else
         f"fNQS_{args.mode}_{lname}_Ne{Ne}{shared_U}_t{args.t}{suffix}")
     energy_files = [f"energy_{tag}.npy" for tag in energy_tags]
@@ -934,7 +1066,13 @@ def main():
     print(f"\n--- foundation batch: {n_systems} {member}, {M} walkers each, {N_mc} in all; "
           f"observables measured on {M_measure} per {member[:-1]} ---")
     if flux:
-        print(f"  one Hamiltonian: {system.label()}  (U={system.U:g}, t={system.t:g})")
+        if joint:
+            print(f"  {len(u_systems)} Hamiltonians, U = "
+                  + ", ".join(f"{s_u.U:g}" for s_u in u_systems)
+                  + f"  (t={system.t:g}, t'={system.tprime:g}, t_n={system.tn:g}), "
+                  f"{len(systems) // len(u_systems)} twists each")
+        else:
+            print(f"  one Hamiltonian: {system.label()}  (U={system.U:g}, t={system.t:g})")
         if system.renormalised:
             print(f"    a nonzero t_n renormalised it off the bare U={args.U:g}, t={args.t:g}")
     print(f"  lattice {Lx} x {Ly} (N = {N}), Ne = {Ne}"
@@ -977,7 +1115,7 @@ def main():
         # the network is conditioned on the twist, not on the couplings: every member
         # of this batch has the same Hamiltonian and only the boundary condition moves
         per_system = np.stack([tw.couplings(dims, args.conditioning) for tw in systems])
-        coupling_names = Twist.coupling_names(args.conditioning)
+        coupling_names = Twist.coupling_names(args.conditioning, with_system=joint)
         system_couplings = jnp.asarray(np.repeat(per_system, M, axis=0))
     elif args.couplings == "physical":
         per_system = np.stack([s.couplings for s in systems])
@@ -1048,6 +1186,7 @@ def main():
 
     # ---- resume, or burn in --------------------------------------------------
     start_step, opt_state, remaining_steps = 0, None, args.N_steps
+    transferred = None          # --transfer_from: where this run's step-0 weights came from
     if args.load_checkpoint:
         checkpoint_dir = os.path.abspath(args.load_checkpoint)
         start_step = get_last_step(checkpoint_dir)
@@ -1057,11 +1196,43 @@ def main():
             checkpoint_dir, state, optimizer.init(wf.params),
             params_template=wf.params, step=start_step)
         wf = WaveFunction(params=params, apply_fn=model.apply, dtype=jnp.float32)
+        if args.measure_seed is not None:
+            # a fresh measurement batch: the restored key would replay the samples the
+            # first measurement drew (same walkers, same key)
+            key = jax.random.fold_in(key, args.measure_seed)
+            print(f"--measure_seed {args.measure_seed}: key folded after the restore",
+                  flush=True)
         remaining_steps = 0 if args.measure_only else max(args.N_steps - start_step, 0)
         # Keep writing beside the checkpoint that was handed to us, wherever it sits.
         model_dir = os.path.dirname(checkpoint_dir)
         print(f"resuming from step {start_step}; {remaining_steps} steps remaining", flush=True)
     else:
+        if args.transfer_from:
+            # a new sweep on this lattice from a trained sweep on another: see
+            # warmstart.transfer_lattice for what is copied, re-indexed and rescaled
+            tr_model, tr_table = warmstart.source_model(
+                tr_manifest, tr_dims, tr_Ne, num_layers=args.num_layers, d_model=d_model,
+                num_heads=args.nhead, film_hidden=args.film_hidden,
+                film_every_layer=bool(args.film_every_layer),
+                pair_form=(dwave_form_factor(square(shape=tuple(tr_dims)))
+                           if args.add_pairing_bias == 1 else None),
+                **({"complex": True} if args.spin_apbc else {}))
+            tr_params, tr_step = warmstart.load_params(
+                args.transfer_from, tr_model, tr_table, tr_dims, tr_Ne, step=args.transfer_step)
+            params, report = warmstart.transfer_lattice(wf.params, tr_params, tuple(tr_dims),
+                                                        tuple(dims), tr_table, per_system)
+            if report["mismatched"]:
+                raise SystemExit(
+                    "transfer refused: leaves of the wrong shape, so the architectures "
+                    "differ.  Match --nhead/--f/--num_layers/--film_hidden/--film_every_layer/"
+                    "--add_pairing_bias to the run being transferred from.\n  "
+                    + "\n  ".join(f"{k}: {a} vs {b}" for k, a, b in report["mismatched"]))
+            wf = WaveFunction(params=params, apply_fn=model.apply, dtype=jnp.float32)
+            for line in warmstart.describe_lattice(report, args.transfer_from, tr_step,
+                                                   tr_dims, dims):
+                print(line, flush=True)
+            transferred = {"run": args.transfer_from, "step": int(tr_step),
+                           "Lx": int(tr_dims[0]), "Ly": int(tr_dims[1]), "Ne": int(tr_Ne)}
         if args.from_phase_diagram:
             # Not a resume: a new run whose parameters start at a trained state of
             # another run rather than at noise.  The step counter stays at 0 and the
@@ -1077,8 +1248,12 @@ def main():
                 **({"complex": True} if args.spin_apbc else {}))
             src_params, src_step = warmstart.load_params(
                 args.from_phase_diagram, src_model, src_table, dims, Ne, step=args.from_step)
-            params, report = warmstart.transfer(
-                wf.params, src_params, warmstart.conditioning_at(src_table, src_system))
+            if joint:
+                params, report = warmstart.transfer_joint(wf.params, src_params, src_table,
+                                                          per_system)
+            else:
+                params, report = warmstart.transfer(
+                    wf.params, src_params, warmstart.conditioning_at(src_table, src_system))
             if report["mismatched"]:
                 raise SystemExit(
                     "warm start refused: a leaf that is not a FiLM input kernel has the wrong "
@@ -1110,6 +1285,7 @@ def main():
                    # "Lx"/"Ly" always (hamiltonian.lattice_dims reads either)
                    **({"L": Lx} if Lx == Ly else {}), "Lx": Lx, "Ly": Ly, "Ne": Ne,
                    "n_systems": n_systems, "N_mc_per_system": M, "N_mc": N_mc,
+                   **({"transferred_from": transferred} if transferred else {}),
                    "N_mc_measure": M_measure,
                    # how the measurement samples were drawn (see --measure_layout): 'batch'
                    # stacks each system's own block over N_mc_measure / N_mc_per_system
@@ -1157,14 +1333,23 @@ def main():
                        "warm_start": args.from_phase_diagram, "warm_start_at": args.at,
                        "system": {f.name: getattr(system, f.name)
                                   for f in dataclasses.fields(system)},
-                       "system_label": system.label(), "system_tag": system.tag} if flux else {}),
+                       "system_label": system.label(), "system_tag": system.tag,
+                       # a joint U x twist batch: "system" above is only the shared
+                       # hoppings (its U is --U's default and means nothing); each entry
+                       # carries its own U and System below
+                       **({"joint_U": [s_u.U for s_u in u_systems]} if joint else {}),
+                       } if flux else {}),
                    # "systems" whether they are systems or twists: the plotting reads
                    # a manifest by that key, and a twist is this run's batch member
                    "systems": [{"index": i, "stem": stem, "energy_file": energy_file,
                                 "label": label, "tag": tag,
                                 **({"theta_x": m.theta_x, "theta_y": m.theta_y,
                                     **({"theta_sx": m.theta_sx, "theta_sy": m.theta_sy}
-                                       if args.spin_apbc else {})} if flux else
+                                       if args.spin_apbc else {}),
+                                    **({"U": m.system.U, "system_tag": m.system.tag,
+                                        "system": {f.name: getattr(m.system, f.name)
+                                                   for f in dataclasses.fields(m.system)}}
+                                       if joint else {})} if flux else
                                    {f.name: getattr(m, f.name) for f in dataclasses.fields(m)}),
                                 "couplings": list(map(float, row))}
                                for i, (m, label, tag, stem, energy_file, row)
@@ -1180,6 +1365,12 @@ def main():
     #     another had just truncated: the manifest is the master's alone (a --measure_only
     #     L=8 twist run lost a process right at this point, 2026-12-15)
     path = os.path.join(model_dir, "foundation.json")
+    if rank == MASTER and manifest.get("transferred_from") is None and os.path.exists(path):
+        # a resumed or re-measured transfer run keeps the record of where it started
+        with open(path) as fh:
+            was = json.load(fh).get("transferred_from")
+        if was is not None:
+            manifest["transferred_from"] = was
     if rank != MASTER:
         manifest = None
     elif args.measure_only and os.path.exists(path):
@@ -1252,7 +1443,7 @@ def main():
     # a sweep measures everything but the expensive group; a twist run measures the two
     # groups its stiffness is fitted from -- see TWIST_DEFAULT_GROUPS
     wanted = ([name for name in groups if name in TWIST_DEFAULT_GROUPS] if flux else
-              [name for name in groups if name not in EXPENSIVE])
+              [name for name in groups if name not in EXPENSIVE | OPT_IN])
     if args.measure_only:
         # keep OBSERVABLES' order, not the order they were asked for on the command line;
         # "all" here does mean all, the expensive ones included, since asking for them
@@ -1296,6 +1487,8 @@ def main():
                 extra = {"twist": s} if name in NEEDS_TWIST else {}
                 if name in NEEDS_CONDITIONING:
                     extra["conditioning"] = args.conditioning
+                if name == "reweight":
+                    extra["twists"] = systems       # the targets, filtered there by family
             elif args.spin_apbc and name == "energy":
                 extra = {"twist": spin_apbc_twist(s)}
             else:
@@ -1313,8 +1506,20 @@ def main():
                     extra["repeats"] = args.diagonal_repeats
                 if name == "paircond" and args.paircond_repeats > 1:
                     extra["repeats"] = args.paircond_repeats
+            if name == "szq" and args.spin_apbc:
+                # the spin flips' gauge phase, e^{-i (phi_up - phi_dn) . R}; see
+                # observables.spin_flip_dressing
+                tw = s if flux else spin_apbc_twist(s)
+                extra["spin_phase"] = tuple(np.subtract(tw.flux_of((Lx, Ly), +1),
+                                                        tw.flux_of((Lx, Ly), -1)))
             if name == "pair":
                 extra["cheap"] = args.pair_cheap
+                if args.spin_apbc:
+                    # the bond phases this system's Hamiltonian carries (a flux run's
+                    # twist already holds the spin APBC); see observables.pair_dressing
+                    tw = s if flux else spin_apbc_twist(s)
+                    extra["bond_phase"] = (tw.flux_of((Lx, Ly), +1),
+                                           tw.flux_of((Lx, Ly), -1))
             # run=: the network's own directory name, so the file lands in
             # results/<this network>/<observable>/ and never in a sweep's way
             *_, sub = groups[name](Lx, Ly, sub, wf, action, subkey, filename=stem,

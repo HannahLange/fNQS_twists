@@ -1,0 +1,337 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs}
+\usepackage{microtype}
+\emergencystretch=1.5em
+\usepackage{graphicx}
+\usepackage{placeins}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+
+\newcommand{\Eloc}{E_{\mathrm{loc}}}
+\newcommand{\JHF}{J_{\mathrm{HF}}}
+\newcommand{\ev}[1]{\left\langle #1 \right\rangle}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% pages of the summary PDFs drawn by figures_U.sh; check them if those files gain pages
+\newcommand{\sqsummary}{../figures/summary_U_square.pdf}
+\newcommand{\rectsummary}{../figures/summary_U_rectangle.pdf}
+\newcommand{\pgSqHighlights}{12}
+\newcommand{\pgSqGap}{7}
+\newcommand{\pgSqNk}{10}
+\newcommand{\pgRectHighlights}{6}
+\newcommand{\pgRectSpin}{7}
+
+\title{Superfluid stiffness from foundation NQS}
+\author{}
+
+\begin{document}
+\maketitle
+
+\section{Definitions}
+
+The model is the $t$--$t'$ Hubbard model on an $L_x\times L_y$ torus. A charge twist
+$\theta$ is the phase across the torus, $\psi(\mathbf r + L_x\hat x) = e^{i\theta_x}\psi(\mathbf r)$,
+applied in the uniform Peierls gauge: every bond along $\hat x$ carries the phase
+$\varphi = \theta/L_x$ and there is no seam, so $[H(\theta), T_{\mathbf d}] = 0$ at every twist.
+
+The Hamiltonian at twist $\theta$ is
+\begin{equation}
+  H(\theta) = -\sum_{\langle ij\rangle,\sigma} t_{ij}
+     \left(e^{i\bm\varphi_\sigma\cdot\bm\delta_{ij}}\, c^\dagger_{j\sigma}c_{i\sigma} + \mathrm{h.c.}\right)
+   + U\sum_i n_{i\uparrow}n_{i\downarrow},
+  \qquad
+  \bm\varphi_\sigma = \left(\frac{\theta^\sigma_x}{L_x},\ \frac{\theta^\sigma_y}{L_y}\right),
+  \label{eq:H}
+\end{equation}
+with $t_{ij} = t$ on nearest-neighbour and $t'$ on next-nearest-neighbour bonds, and
+$\bm\delta_{ij}$ the bond vector from $i$ to $j$ (the short one, also across the boundary). The
+particle number is fixed: $N_\uparrow = N_\downarrow = N_e/2$, with no chemical potential.
+Each spin can carry its own twist, $\bm\theta^{\uparrow,\downarrow} = \bm\theta \pm \bm\theta_s$.
+
+
+The stiffness is the curvature of the ground-state energy at zero twist,
+\begin{equation}
+  E(\theta) = E(0) + \tfrac12\,\frac{d^2E}{d\theta^2}\,\theta^2 + O(\theta^4),
+  \qquad
+  \rho_s^{a} = \frac{L_a^2}{N}\,\frac{d^2E}{d\theta_a^2},
+\end{equation}
+with $N = L_xL_y$ and $a=x,y$ the side the twist winds around. The band mass is read against the $U=0$ band at the same $L$, $N_e$, and hopping strength is
+\begin{equation}
+  m^*/m = \rho_s^{0}/\rho_s .
+\end{equation}
+
+\section{Estimators}
+
+All estimators below are expectation values over samples $x\sim|\psi_\theta(x)|^2$, with
+\begin{equation*}
+  \Eloc^\theta(x) = \sum_y H_{xy}(\theta)\,\frac{\psi_\theta(y)}{\psi_\theta(x)},\qquad
+  O_\theta(x) = \partial_\theta \ln\psi_\theta(x).
+\end{equation*}
+The network is conditioned on the twist
+(through $(\cos\varphi,\sin\varphi)$), so $\psi_\theta$ is a different state at every twist.
+
+\subsection{Energy differences}
+Each twist of a flux run is measured on its own batch, giving $E(\theta_k)$ with error
+$\sigma_E$. The signal is small: at $L = 8$, $\rho_s\approx 0.6$,
+\begin{equation}
+  \frac{E(\theta)-E(0)}{N} = \frac{\rho_s}{2L^2}\,\theta^2
+  \approx 1.3\times10^{-5}\ (\theta = 0.017\pi),\qquad 1.2\times10^{-4}\ (\theta = 0.05\pi),
+\end{equation}
+against $\sigma_E/N \approx 2$--$9\times10^{-5}$ per point. The inner twists carry no curvature
+information, and the errors on the curvature of an $E(\theta)$ fit are much larger than the
+curvature itself. $E(\theta)$ is a consistency check only.
+
+\subsection{Currents}
+The Hellmann--Feynman current is $\JHF = \ev{\partial_\theta H}$. For a variational state it is
+not the derivative of the variational energy; that is
+\begin{equation}
+  \frac{dE}{d\theta} = \JHF + R,\qquad
+  R = 2\,\mathrm{Re}\,\ev{(O_\theta - \ev{O_\theta})^*(\Eloc - E)} ,
+\end{equation}
+measured with the two parts stored apart (\code{current\_full}). $\rho_s$ is the slope at
+$\theta = 0$ of a weighted fit $J = j_0 + \kappa\,\theta + d\,\theta^3$ over the 7 twists,
+$\rho_s = L^2\kappa/N$.
+
+
+\begin{itemize}
+  \item $\JHF$: the local estimator
+        $J_{\mathrm{loc}}(x) = \sum_y \langle x|\partial_\theta H|y\rangle\,\psi_\theta(y)/\psi_\theta(x)$,
+
+  \item $O_\theta$: the network sees the twist only through its conditioning vector,
+        \begin{equation*}
+          c(\theta) = (\cos\varphi_x,\ \sin\varphi_x,\ \cos\varphi_y,\ \sin\varphi_y);
+        \end{equation*}
+        the configuration basis itself does not depend on $\theta$ (the phases sit in the matrix
+        elements of $H$). So
+        \begin{equation*}
+          O_\theta(x) = \frac{\partial\ln\psi}{\partial c}\cdot\frac{dc}{d\theta_a},
+        \end{equation*}
+        where $dc/d\theta_a$ is $(-\sin\varphi_a, \cos\varphi_a)/L_a$ in that axis' two
+        slots and zero elsewhere.
+        difference of $\ln\psi$ at $\theta\pm\delta$ on the same walkers.
+  \item $R$: For an exact eigenstate $\Eloc$ is constant and $R = 0$ at every
+twist. A variational state trained at fixed $\theta$ is stationary only with respect to its
+parameters, and $O_\theta$ is not in their span, so $R \neq 0$ at finite $\theta$ is allowed:
+it is the part of $dE/d\theta$ that Hellmann--Feynman misses. Its slope, $dR/d\theta$, is what
+$\JHF$ alone gets wrong in $\rho_s$.
+      \end{itemize}
+
+
+
+
+\subsection{One-batch curvature}
+Differentiating the per-sample estimator of $dE/d\theta$,
+$f_\theta(x) = \mathrm{Re}(\partial_\theta H)_{\mathrm{loc}} + 2\,\mathrm{Re}[(O_\theta-\bar O)^*(\Eloc-E)]$,
+once more gives
+\begin{equation}
+  \frac{d^2E}{d\theta^2} = \ev{\partial_\theta f_\theta} + \ev{2\,\mathrm{Re}(O_\theta-\bar O)\,(f_\theta-\bar f)} ,
+\end{equation}
+where $\partial_\theta f$ is taken by a central difference $\theta\pm\delta$ ($\delta = 10^{-4}$)
+on the \emph{same} samples, so the difference has no sampling noise of its own
+(group \code{curvature}; code in \code{calculate\_curvature} of \code{observables\_twist.py}). It gives $\rho_s$ from one
+batch at $\theta = 0$, with no fit across twists. Saved with it: the Hellmann--Feynman part and
+the diamagnetic term $\ev{\partial_\theta^2 H}$, which equals $d^2E/d\theta^2$ exactly at $U=0$.
+
+\subsection{Reweighted energy differences}
+The group \code{reweight} (\code{observables\_twist.py}, function
+\code{calculate\_reweight}) evaluates all twists on the one batch drawn at $\theta = 0$:
+\begin{equation}
+  E(\theta_k) = \frac{\ev{w_k\,\Eloc^{k}}_0}{\ev{w_k}_0},\qquad
+  w_k(x) = \left|\frac{\psi_{\theta_k}(x)}{\psi_0(x)}\right|^2 ,
+\end{equation}
+which is the same variational energy as the direct measurement at $\theta_k$. Its error comes
+from the linearised ratio estimator,
+\begin{equation}
+  \mathrm{var}\,[E(\theta_k)-E(0)] = \frac{1}{N_{\mathrm{mc}}}\,
+  \mathrm{var}\!\left[\frac{w_k}{\bar w_k}\big(\Eloc^{k}-E_k\big) - \big(\Eloc^{0}-E_0\big)\right],
+\end{equation}
+and the effective sample fraction $(\sum w)^2/(N_{\mathrm{mc}}\sum w^2)$ is saved with each
+twist; well below 1 the reweighting is not to be trusted. In the limit $\theta_k\to0$ its first
+and second differences become the derivative estimators above (equal in expectation, not sample
+by sample).
+
+
+
+\section{Boundary conditions and runs}\label{sec:bc}
+
+\paragraph{Why a closed shell at zero twist.} $\rho_s$ is the curvature of $E(\theta)$ at
+the minimum of $E(\theta)$, and the minimum must be at $\theta = 0$ for that to work. On a
+finite lattice this holds only if the free Fermi sea is a closed shell. With an open shell the
+$U=0$ ground state at $\theta = 0$ is degenerate. A small twist splits the degenerate levels
+linearly in $\theta$, so $E(\theta)$ has a kink at $\theta = 0$ and its minimum can lie at
+finite $\theta$. Which momentum sector the ground state is in then depends on the twist. With a
+closed shell the ground state at $\theta=0$ is non-degenerate and at $K = 0$, and $E(\theta)$ is
+analytic and even about $\theta = 0$. We choose the boundary condition per lattice to give a
+closed shell: PBC on the squares and spin APBC on the rectangles. Then we measure the curvature
+at $\theta = 0$.
+
+The ansatz is an exact $K=0$ translation eigenstate, so crossings into other $K$ sectors at
+finite $\theta$ do not affect it. Two conditions matter: the interacting ground state at
+$\theta = 0$ must be in the sector the ansatz represents, and the gap to the next state at the
+same $K$ must be large compared with the twist window. At $U = 0$ that gap is about twice the
+shell gap, from two opposite particle--hole pairs.
+
+The flux runs use 7 twists per axis, $|\theta|\le 0.05\pi$. Each is warm-started from the U
+sweep at one $U$ and trained with 512 chains per twist. The measurement uses 8192 chains. The
+default since 21 December 2026 is 2000 steps at $\eta = 0.002$, measured with
+\code{energy current current\_full curvature reweight}. The runs shown here used 1000 steps at
+$\eta = 0.005$, except $12\times12$ at $U=-2,-3$.
+
+\subsection{Ground state at zero flux}
+
+\subsubsection{Comparison with Kyung, Georges and Tremblay}
+Figure~\ref{fig:spin} shows the double occupancy and the staggered spin structure factor for
+all three lattices, from the U sweeps:
+\begin{itemize}
+  \item $n_d = \ev{n_{i\uparrow}n_{i\downarrow}}$ is the $\bm r = 0$ entry of the on-site pair
+        correlation, so it is measured on every geometry.
+  \item $S(\pi,\pi) = \ev{\bm S_{\bm Q}\cdot\bm S_{-\bm Q}}/N$ comes from the spin correlations.
+        These are not measured under the spin APBC (section~\ref{sec:regauge}), so there is no
+        $8\times10$ point yet.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth,page=\pgRectSpin]{\rectsummary}
+\caption{Double occupancy and $S(\pi,\pi)$ against $|U|$. $8\times10$ in colour; $8\times8$ and $12\times12$ (PBC) in grey. Dotted and
+dashed lines: the limits $n^2/4$ and $n/2$ of $n_d$.}
+\label{fig:spin}
+\end{figure}
+
+
+(PRB \textbf{74}, 024501 (2006), arXiv:cond-mat/0508645, fig.~1a). They plot $n_d$ and the
+uniform static cluster spin susceptibility against $U$ at $n = 1/2$, from cellular DMFT on a
+$2\times2$ cluster with 8 bath sites at $T=0$, in the normal state (superconductivity
+suppressed). Both quantities change continuously from weak to strong coupling and start to
+saturate near $|U| \approx 8t$, the bandwidth, which they attribute to tightly bound pairs.
+\begin{itemize}
+  \item \emph{Double occupancy.} The limits are $(n/2)^2$ at $U = 0$ and $n/2$ when every
+        electron is in an on-site pair. Expressed as the fraction of the way between them,
+        $[n_d - (n/2)^2]/[n/2 - (n/2)^2]$, the three lattices lie on one curve: about 0.47 at
+        $|U| = 4$, 0.78 at $|U| = 8$ and 0.89 at $|U| = 12$ (e.g.\ $n_d = 0.3641$, $0.3689$,
+        $0.3733$ at $U = -12$ on $8\times8$, $12\times12$, $8\times10$). The curve bends over
+        between $|U|\approx 6$ and 8, as in their figure, at a higher density ($n\approx0.8$).
+  \item \emph{Spin susceptibility.} We cannot compare it directly. In a finite periodic
+        lattice at $T=0$, $S^z_{\mathrm{tot}}$ commutes with $H$ and annihilates the singlet
+        ground state, so the uniform static susceptibility is exactly zero. Their cluster
+        exchanges spin with the bath, so theirs is not. What we show instead is $S(\pi,\pi)$,
+        which falls from about $0.5$ at $|U| = 1$ to $0.08$ at $|U| = 12$: as in their
+        $\chi_{\mathrm{sp}}\to 0$, the spins bind into singlet pairs and the antiferromagnetic
+        correlations die out. A staggered susceptibility could be bounded from below by
+        $S(\bm Q)$ and the f-sum rule (single-mode bound), if needed.
+\end{itemize}
+
+\subsubsection{Momentum distribution.} $n_\sigma(\bm k) = N^{-1}\sum_{\bm r,\bm R}
+e^{i\bm k\cdot\bm R}\ev{c^\dagger_{\bm r+\bm R\,\sigma}c_{\bm r\sigma}}$ 
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth,page=\pgSqNk]{\sqsummary}
+\caption{$n_\sigma(\bm k)$ over the zone ($\Gamma$ at each cell's centre, $k_x$ across and
+$k_y$ up, both over $[-\pi,\pi)$) for $12\times12$ (top) and $8\times8$ (bottom), $|U|/t = 0$ to
+$12$. Line: the free Fermi surface. The $U=0$ cells are exact (free fermions), not measured.
+}
+\label{fig:nk}
+\end{figure}
+
+\subsection{Square geometries}
+
+PBC with $N_e = 50$ on $8\times8$ ($n = 0.781$) and $N_e = 114$ on $12\times12$ ($n = 0.792$):
+both are closed shells at PBC, near $n = 0.8$. The two densities are not quite equal
+(doping 0.219 and 0.208), so a small part of any difference between the lattices is doping,
+not size. The flux runs are at $U = -2,-3,-4,-6,-8,-10,-12$ on $8\times8$ and
+$U=-2,-3,-4,-6$ on $12\times12$.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth,page=\pgSqHighlights]{\sqsummary}
+\caption{Squares, PBC. From left: on-site and extended-$s$ pair order parameter $\Phi$;
+$\rho_s$ from $\JHF+R$; $m^*/m = \rho_s^0/\rho_s$; the pairing gap $\Delta$ (BCS fit to
+$n(\bm k)$ with $Z$ free or $Z=1$, and the on-site plateau $|U|\sqrt{P_0(\infty)}$);
+$T^* = \Delta/1.764$ and $T_{\mathrm{BKT}}\le(\pi/8)\rho_s$, both bounds from $T=0$ data.}
+\label{fig:square}
+\end{figure}
+
+
+
+\FloatBarrier
+\subsection{Rectangular geometries}
+
+\subsubsection{Spin APBC}\label{sec:sapbc}
+
+\paragraph{Why antiperiodic.} The rectangles $8\times10$, $12\times15$ and $16\times20$ keep the
+same density, $n = 0.8$ ($N_e = 64$, 144, 256), with the same aspect ratio. With PBC these are
+open shells; with antiperiodic boundary conditions they are closed.
+
+\paragraph{Why on the spin, not on the charge.} With a charge APBC in the uniform gauge (needed
+for translation invariance) both Fermi seas are centred at $\bm\varphi = (\pi/L_x, \pi/L_y)$.
+The partner of $\bm k\!\uparrow$ is then $\bm Q - \bm k\!\downarrow$ with $\bm Q = 2\bm\varphi$.
+The pairing head depends only on the displacement between the two electrons, so it builds only
+$(\bm k, -\bm k)$ pairs and cannot represent that state. Instead we twist the two spins
+oppositely,
+\begin{equation}
+  \bm\theta^\uparrow = (\pi,\pi), \qquad \bm\theta^\downarrow = (-\pi,-\pi),
+\end{equation}
+i.e.\ $\bm\theta_s = (\pi,\pi)$ in eq.~\eqref{eq:H}. This differs from the charge APBC by a
+$2\pi$ twist of the down spins, which is a gauge transformation: same spectrum, same closed
+shell, same stiffness. In this gauge the up sea is centred at $+\bm\varphi$ and the down sea at
+$-\bm\varphi$, so the partner of $\bm k\!\uparrow$ is $-\bm k\!\downarrow$: $\bm Q = 0$ and
+$K = 0$, the pairs the head builds.
+
+\paragraph{Consequences.}
+\begin{itemize}
+  \item \emph{The pairing kernel must be complex.} The occupied set $S$ of the up sea is not
+        inversion symmetric ($S\ne -S$), and a real pairing function has an inversion-symmetric
+        support in momentum, so it cannot produce the free ground state. The existing
+        \code{PairingHead(complex=True)} is enough; \code{--spin\_apbc} forces it, and the
+        sampler runs in complex mode. Proof: §8 of
+        \code{fNQS\_twist\_tests/notes/fnqs\_architecture.pdf}.
+  \item \emph{The flux window.} The flux runs add a charge twist $\bm\delta$ to both spins on
+        top of $\bm\theta_s$; $E(\bm\delta)$ is even. For free fermions the ground state stays at
+        $K=(0,0)$ for all $|\delta|\le 0.05\pi$ on all three rectangles at $t'=0$, but on
+        $8\times10$ at $t'=\pm0.2$ only up to $|\delta|\approx 0.01\pi$. So $8\times10$ is used
+        at $t' = 0$ only.
+  \item \emph{Two stiffnesses.} $\rho_s^x = (L_x^2/N)\,d^2E/d\delta_x^2$ and $\rho_s^y$ differ
+        on a rectangle, already at $U=0$. Each is divided by its own free value, computed in
+        the band shifted by $\bm\theta_s$, to give $m^*/m$.
+\end{itemize}
+
+\subsubsection{Re-gauging the observables}\label{sec:regauge}
+Energy, currents, density, $S^z$ correlations, on-site pairs and $\ev{T_{\bm d}}$ are gauge
+invariant. An operator that moves one spin by $\bm R$ picks up the phase
+$e^{i\bm\varphi_\sigma\cdot\bm R}$ of that spin's twist, so its raw correlation is gauge
+dependent.
+\begin{itemize}
+  \item \emph{Pair correlations} (extended $s$, $d$, $p$; \code{observables.pair\_dressing}).
+        A block that creates a pair on the bonds $\bm d_1$ at $\bm r$ and annihilates one on
+        $\bm d_2$ at $\bm r + \bm R$ is multiplied by
+        $e^{i\bm\varphi_\uparrow\cdot\bm R}\,e^{i\bm\varphi_\downarrow\cdot(\bm R+\bm d_2-\bm d_1)}$.
+        Under the spin APBC this is $e^{i\bm\varphi_\downarrow\cdot(\bm d_2-\bm d_1)}$:
+        independent of $\bm R$, but $\pi/8$ per bond on $8\times10$. Without it an $s$ or $d$
+        correlation is partly rotated into $p$. The one-body slots get
+        $e^{i\bm\varphi_\sigma\cdot\bm R}$, with $\bm R$ the minimum image.
+  \item \emph{Checks.} On $3\times4$ (exact), the dressed correlations of the spin-APBC and
+        charge-APBC ground states (same physics, different gauge) agree to $6\times10^{-17}$, while the
+        raw ones differ by up to $0.1$. End to end ($3\times4$, $N_e = 8$, $U = -4$) every
+        dressed channel matches ED within $0.9\sigma$.
+  \item \emph{Not yet dressed, so skipped} under the spin APBC: the transverse spin
+        correlations (they need $e^{i(\bm\varphi_\uparrow-\bm\varphi_\downarrow)\cdot\bm R}$),
+        hole--spin correlations, bond and mixed observables. This is why the $8\times10$
+        $S(\pi,\pi)$ is missing in fig.~\ref{fig:spin}. Its $S^z S^z$ part is gauge invariant and
+        could be measured as it is.
+\end{itemize}
+
+\subsubsection{Results}
+The $8\times10$ flux runs are at $U = -0.1, -2, -4, -6, -8$, along both axes.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth,page=\pgRectHighlights]{\rectsummary}
+\caption{$8\times10$, $N_e = 64$, spin APBC, in colour (filled: $\theta_x$, open: $\theta_y$);
+the squares in grey. From left: on-site $\Phi$; $\rho_s$ from $\JHF+R$ per axis; $m^*/m$;
+$\Delta$ from the on-site plateau; $T^*$ and $T_{\mathrm{BKT}}$ bounds.}
+\label{fig:rect}
+\end{figure}
+
+\end{document}
